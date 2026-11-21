@@ -76,7 +76,7 @@ namespace VolumetricClouds
         float m_weatherMapSizeKm = 60.0;
         float m_globalCloudCoverage = 0.75; // Не используют: покрытие задают слои.
         float m_globalCloudDensity = 1.0; // Не используют: плотность задают слои.
-        float m_windSpeedKmPerSec = 0.0;
+        float m_windSpeedKmPerSec = 0.015f;
         AZ::Vector3 m_windDirection = { 1.0f, 1.0f, 0.0f };
         // Pushes the top of the clouds along the wind direction by this
         // distance. Useful for dramatic/artistic effects.
@@ -89,6 +89,22 @@ namespace VolumetricClouds
         // в начале медленно, в конце быстро, ниже 1 - наоборот.
         float m_overcastStartOktas = 7.5;
         float m_overcastCurve = 1.0;
+
+        // Контраст пятен пасмурности: во сколько раз усиливают модуляцию
+        // толщины и плотности пелены при высоком балле. 1 - без усиления.
+        float m_overcastPatchContrast = 1.5f;
+        // Волнистость верхней поверхности пелены при высоком балле:
+        // 0 - ровный верх, 1 - полный разброс высоты вершин.
+        float m_overcastRelief = 0.5f;
+        // Серебряная кайма: усиление узкой доли фазы к солнцу и её ширина.
+        // 0 - выключена. Spread вычитают из 0.99: меньше - уже кайма.
+        float m_silverLiningIntensity = 2.0f;
+        float m_silverLiningSpread = 0.1f;
+
+        // Свет неба из гема SkyAtmosphere: x, y - радиусы внутренней и
+        // внешней сфер атмосферы (км), w - усиление ambient из яркости
+        // неба. Ось z заполняет проход по результату поиска LUT.
+        AZ::Vector4 m_skyLightParams = AZ::Vector4(6360.0f, 6420.0f, 0.0f, 1.0f); // DO NOT REFLECT
 
         // Слои облаков по родам. У каждого слоя своё покрытие и свои высоты.
         // Слой облаков (m_cloudSlab*) охватывает все слои с ненулевым баллом.

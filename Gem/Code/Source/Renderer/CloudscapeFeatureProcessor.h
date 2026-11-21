@@ -68,6 +68,12 @@ namespace VolumetricClouds
         //! проход, если объём появился, исчез или сменился.
         void UpdateSkyVolumeLUT();
 
+        //! Находит LUT неба и трансмиссии гема SkyAtmosphere и передаёт их
+        //! вычислительному проходу: ambient облаков берут из яркости неба,
+        //! солнце ослабляют трансмиссией атмосферы. Без гема проход
+        //! получает заглушки.
+        void UpdateSkyLightLUTs();
+
         //! Пишет в журнал время GPU проходов, если включена r_cloudscapeGpuTiming.
         void LogGpuTiming();
 
@@ -95,6 +101,13 @@ namespace VolumetricClouds
         // Объём 32^3 гема SkyAtmosphere: дымка и пропускание по глубине кадра.
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyVolumeLUT;
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyVolumeFallback;
+
+        // LUT неба и трансмиссии гема SkyAtmosphere для света облаков.
+        // Заглушки: чёрное небо и белая трансмиссия.
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyViewLUT;
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyTransmittanceLUT;
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyViewLUTFallback;
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyTransmittanceLUTFallback;
 
         // We need a copy of the previous frame depth buffer, because we reproject 15/16 pixels each frame.
         // This causes visible artifacts at the borders of moving objects. The solution is that if

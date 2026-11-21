@@ -98,6 +98,10 @@ namespace VolumetricClouds
                 ->Field("CloudEdgeSharpness", &CloudscapeShaderConstantData::m_cloudEdgeSharpness)
                 ->Field("OvercastStartOktas", &CloudscapeShaderConstantData::m_overcastStartOktas)
                 ->Field("OvercastCurve", &CloudscapeShaderConstantData::m_overcastCurve)
+                ->Field("OvercastPatchContrast", &CloudscapeShaderConstantData::m_overcastPatchContrast)
+                ->Field("OvercastRelief", &CloudscapeShaderConstantData::m_overcastRelief)
+                ->Field("SilverLiningIntensity", &CloudscapeShaderConstantData::m_silverLiningIntensity)
+                ->Field("SilverLiningSpread", &CloudscapeShaderConstantData::m_silverLiningSpread)
                 ->Field("Stratus", &CloudscapeShaderConstantData::m_stratus)
                 ->Field("Stratocumulus", &CloudscapeShaderConstantData::m_stratocumulus)
                 ->Field("Cumulus", &CloudscapeShaderConstantData::m_cumulus)
@@ -129,6 +133,16 @@ namespace VolumetricClouds
                         ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_overcastCurve, "Overcast Curve", "Shape of the fill ramp. 1 is linear. Above 1 the fill starts slow and finishes fast, below 1 the opposite.")
                             ->Attribute(AZ::Edit::Attributes::Min, 0.1f)
                             ->Attribute(AZ::Edit::Attributes::Max, 4.0f)
+                            ->Attribute(AZ::Edit::Attributes::Step, 0.01f)
+                            ->Attribute(AZ::Edit::Attributes::Decimals, 2)
+                        ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_overcastPatchContrast, "Overcast Patch Contrast", "How much the thickness and density modulation of the sheet is amplified at high cover. 1 keeps the base look, higher values give dark grey and light patches.")
+                            ->Attribute(AZ::Edit::Attributes::Min, 1.0f)
+                            ->Attribute(AZ::Edit::Attributes::Max, 4.0f)
+                            ->Attribute(AZ::Edit::Attributes::Step, 0.01f)
+                            ->Attribute(AZ::Edit::Attributes::Decimals, 2)
+                        ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_overcastRelief, "Overcast Relief", "Waviness of the sheet top surface at high cover. 0 gives a flat deck, 1 gives the full top height variation.")
+                            ->Attribute(AZ::Edit::Attributes::Min, 0.0f)
+                            ->Attribute(AZ::Edit::Attributes::Max, 1.0f)
                             ->Attribute(AZ::Edit::Attributes::Step, 0.01f)
                             ->Attribute(AZ::Edit::Attributes::Decimals, 2)
                     ->EndGroup()
@@ -170,6 +184,16 @@ namespace VolumetricClouds
                         ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_ambientLightIntensity, "Ambient Light Intensity", "A scaling factor to the color of the ambient light. It will be modulated by the Sun Light Intensity.")
                             ->Attribute(AZ::Edit::Attributes::Min, 0.0)
                             ->Attribute(AZ::Edit::Attributes::Max, 10.0)
+                        ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_silverLiningIntensity, "Silver Lining Intensity", "Bright rim on cloud edges near the sun. 0 disables the effect.")
+                            ->Attribute(AZ::Edit::Attributes::Min, 0.0f)
+                            ->Attribute(AZ::Edit::Attributes::Max, 8.0f)
+                            ->Attribute(AZ::Edit::Attributes::Step, 0.01f)
+                            ->Attribute(AZ::Edit::Attributes::Decimals, 2)
+                        ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_silverLiningSpread, "Silver Lining Spread", "Angular width of the silver lining. Lower values give a tighter rim around the sun.")
+                            ->Attribute(AZ::Edit::Attributes::Min, 0.0f)
+                            ->Attribute(AZ::Edit::Attributes::Max, 0.5f)
+                            ->Attribute(AZ::Edit::Attributes::Step, 0.01f)
+                            ->Attribute(AZ::Edit::Attributes::Decimals, 2)
                         ->DataElement(AZ::Edit::UIHandlers::Default, &CloudscapeShaderConstantData::m_cloudMaterialProperties, "Cloud Material Properties", "")
                     ->EndGroup()
                     ;
@@ -199,6 +223,10 @@ namespace VolumetricClouds
                AZ::IsClose(m_cloudEdgeSharpness, rhs.m_cloudEdgeSharpness) &&
                AZ::IsClose(m_overcastStartOktas, rhs.m_overcastStartOktas) &&
                AZ::IsClose(m_overcastCurve, rhs.m_overcastCurve) &&
+               AZ::IsClose(m_overcastPatchContrast, rhs.m_overcastPatchContrast) &&
+               AZ::IsClose(m_overcastRelief, rhs.m_overcastRelief) &&
+               AZ::IsClose(m_silverLiningIntensity, rhs.m_silverLiningIntensity) &&
+               AZ::IsClose(m_silverLiningSpread, rhs.m_silverLiningSpread) &&
                m_stratus == rhs.m_stratus &&
                m_stratocumulus == rhs.m_stratocumulus &&
                m_cumulus == rhs.m_cumulus &&

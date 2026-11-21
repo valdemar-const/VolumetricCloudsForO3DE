@@ -169,6 +169,10 @@ namespace VolumetricClouds
            m_shaderResourceGroup->SetConstant(m_cloudEdgeSharpnessIndex, m_shaderConstantData->m_cloudEdgeSharpness);
             m_shaderResourceGroup->SetConstant(m_overcastStartOktasIndex, m_shaderConstantData->m_overcastStartOktas);
             m_shaderResourceGroup->SetConstant(m_overcastCurveIndex, m_shaderConstantData->m_overcastCurve);
+            m_shaderResourceGroup->SetConstant(m_overcastPatchContrastIndex, m_shaderConstantData->m_overcastPatchContrast);
+            m_shaderResourceGroup->SetConstant(m_overcastReliefIndex, m_shaderConstantData->m_overcastRelief);
+            m_shaderResourceGroup->SetConstant(m_silverLiningIntensityIndex, m_shaderConstantData->m_silverLiningIntensity);
+            m_shaderResourceGroup->SetConstant(m_silverLiningSpreadIndex, m_shaderConstantData->m_silverLiningSpread);
            // Шейдер работает с долями толщины слоя облаков, а настройки слоя
            // типа заданы в км.
            const auto setCloudLayer = [&](const CloudLayerParams& layer, AZ::RHI::ShaderInputNameIndex& layerIndex,
@@ -204,6 +208,16 @@ namespace VolumetricClouds
                ? m_shaderConstantData->m_weatherMap
                : AZ::RPI::ImageSystemInterface::Get()->GetSystemImage(AZ::RPI::SystemImage::White));
 
+            // Радиусы и усиление берут из констант компонента, флаг наличия
+            // LUT - из результата поиска прохода в конвейере.
+            m_shaderResourceGroup->SetConstant(m_skyLightParamsIndex, AZ::Vector4(
+                m_shaderConstantData->m_skyLightParams.GetX(),
+                m_shaderConstantData->m_skyLightParams.GetY(),
+                m_skyLightValid ? 1.0f : 0.0f,
+                m_shaderConstantData->m_skyLightParams.GetW()));
+            m_shaderResourceGroup->SetImage(m_skyViewLUTImageIndex, m_skyViewLUT);
+            m_shaderResourceGroup->SetImage(m_skyTransmittanceLUTImageIndex, m_skyTransmittanceLUT);
+
            m_srgNeedsUpdate = false;
        }
 
@@ -235,6 +249,16 @@ namespace VolumetricClouds
                 SetEnabled(true);
             }
         }
+    }
+
+
+    void CloudscapeComputePass::SetSkyLightTextures(const AZ::Data::Instance<AZ::RPI::AttachmentImage>& skyViewLUT,
+        const AZ::Data::Instance<AZ::RPI::AttachmentImage>& skyTransmittanceLUT, bool skyLightValid)
+    {
+        m_skyViewLUT = skyViewLUT;
+        m_skyTransmittanceLUT = skyTransmittanceLUT;
+        m_skyLightValid = skyLightValid;
+        m_srgNeedsUpdate = true;
     }
 
 

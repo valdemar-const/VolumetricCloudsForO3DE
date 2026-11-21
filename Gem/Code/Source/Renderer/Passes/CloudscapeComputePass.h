@@ -48,6 +48,11 @@ namespace VolumetricClouds
         void UpdateShaderConstantData(const CloudscapeShaderConstantData& shaderData);
 
         void UpdateFrameCounter(uint32_t frameCounter);
+
+        //! LUT неба и трансмиссии гема SkyAtmosphere. Без гема передают
+        //! заглушки и нулевой флаг: ambient остаётся цветом компонента.
+        void SetSkyLightTextures(const AZ::Data::Instance<AZ::RPI::AttachmentImage>& skyViewLUT,
+            const AZ::Data::Instance<AZ::RPI::AttachmentImage>& skyTransmittanceLUT, bool skyLightValid);
     
     private:
         CloudscapeComputePass(const AZ::RPI::PassDescriptor& descriptor);
@@ -95,6 +100,10 @@ namespace VolumetricClouds
         AZ::RHI::ShaderInputNameIndex m_cloudEdgeSharpnessIndex = "m_cloudEdgeSharpness";
         AZ::RHI::ShaderInputNameIndex m_overcastStartOktasIndex = "m_overcastStartOktas";
         AZ::RHI::ShaderInputNameIndex m_overcastCurveIndex = "m_overcastCurve";
+        AZ::RHI::ShaderInputNameIndex m_overcastPatchContrastIndex = "m_overcastPatchContrast";
+        AZ::RHI::ShaderInputNameIndex m_overcastReliefIndex = "m_overcastRelief";
+        AZ::RHI::ShaderInputNameIndex m_silverLiningIntensityIndex = "m_silverLiningIntensity";
+        AZ::RHI::ShaderInputNameIndex m_silverLiningSpreadIndex = "m_silverLiningSpread";
         AZ::RHI::ShaderInputNameIndex m_stratusLayerIndex = "m_stratusLayer";
         AZ::RHI::ShaderInputNameIndex m_stratusShapeIndex = "m_stratusShape";
         AZ::RHI::ShaderInputNameIndex m_stratocumulusLayerIndex = "m_stratocumulusLayer";
@@ -112,6 +121,14 @@ namespace VolumetricClouds
         AZ::RHI::ShaderInputNameIndex m_lowFreqNoiseTextureImageIndex = "m_lowFreqNoiseTexture";
         AZ::RHI::ShaderInputNameIndex m_highFreqNoiseTextureImageIndex = "m_highFreqNoiseTexture";
         AZ::RHI::ShaderInputNameIndex m_weatherMapImageIndex = "m_weatherMap";
+
+        AZ::RHI::ShaderInputNameIndex m_skyLightParamsIndex = "m_skyLightParams";
+        AZ::RHI::ShaderInputNameIndex m_skyViewLUTImageIndex = "m_skyViewLUT";
+        AZ::RHI::ShaderInputNameIndex m_skyTransmittanceLUTImageIndex = "m_skyTransmittanceLUT";
+
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyViewLUT;
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyTransmittanceLUT;
+        bool m_skyLightValid = false;
 
     };
 

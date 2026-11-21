@@ -77,6 +77,7 @@ namespace VolumetricClouds
         if ((m_frameCounter % 30) == 0)
         {
             UpdateSkyVolumeLUT();
+            UpdateSkyLightLUTs();
         }
 
         if (m_cloudscapeComputePass)
@@ -202,6 +203,20 @@ namespace VolumetricClouds
             fallbackDesc, AZ::Name(AZStd::string::format("CloudscapeSkyVolumeFallback_%p", static_cast<void*>(this))), &fallbackClear, nullptr);
         UpdateSkyVolumeLUT();
 
+        // Заглушки света неба: чёрное небо (ambient остаётся константой)
+        // и белая трансмиссия (солнце не меняется).
+        {
+            const AZ::RHI::ImageDescriptor blackDesc = AZ::RHI::ImageDescriptor::Create2D(
+                AZ::RHI::ImageBindFlags::ShaderRead, 1, 1, AZ::RHI::Format::R16G16B16A16_FLOAT);
+            const AZ::RHI::ClearValue blackClear = AZ::RHI::ClearValue::CreateVector4Float(0, 0, 0, 0);
+            m_skyViewLUTFallback = AZ::RPI::AttachmentImage::Create(*AZ::RPI::ImageSystemInterface::Get()->GetSystemAttachmentPool(),
+                blackDesc, AZ::Name(AZStd::string::format("CloudscapeSkyViewFallback_%p", static_cast<void*>(this))), &blackClear, nullptr);
+            const AZ::RHI::ClearValue whiteClear = AZ::RHI::ClearValue::CreateVector4Float(1, 1, 1, 1);
+            m_skyTransmittanceLUTFallback = AZ::RPI::AttachmentImage::Create(*AZ::RPI::ImageSystemInterface::Get()->GetSystemAttachmentPool(),
+                blackDesc, AZ::Name(AZStd::string::format("CloudscapeSkyTransmittanceFallback_%p", static_cast<void*>(this))), &whiteClear, nullptr);
+        }
+        UpdateSkyLightLUTs();
+
         DisableSceneNotification();
         EnableSceneNotification();
     }
@@ -245,6 +260,69 @@ namespace VolumetricClouds
         if (m_cloudscapeRenderPass)
         {
             m_cloudscapeRenderPass->QueueForBuildAndInitialization();
+        }
+    }
+
+    void CloudscapeFeatureProcessor::UpdateSkyLightLUTs()
+    {
+        // LUT - импортированный образ выходного слота дочернего прохода
+        // гема SkyAtmosphere. Образ берут у самого прохода, а не по имени:
+        // имена образа зависят от пути прохода в конвейере.
+        auto findLut = [this](const char* templateName, const char* outputSlotName) ->
+            AZ::Data::Instance<AZ::RPI::AttachmentImage>
+        {
+            AZ::Data::Instance<AZ::RPI::AttachmentImage> result;
+            AZ::RPI::PassFilter passFilter = AZ::RPI::PassFilter::CreateWithTemplateName(AZ::Name(templateName), GetParentScene());
+            AZ::RPI::PassSystemInterface::Get()->ForEachPass(passFilter, [&result, outputSlotName](AZ::RPI::Pass* pass) -> AZ::RPI::PassFilterExecutionFlow
+                {
+                    if (!pass->IsEnabled())
+                    {
+                        return AZ::RPI::PassFilterExecutionFlow::ContinueVisitingPasses;
+                    }
+                    const auto binding = pass->FindAttachmentBinding(AZ::Name(outputSlotName));
+                    const auto attachment = binding ? binding->GetAttachment() : nullptr;
+                    if (attachment && attachment->m_importedResource)
+                    {
+                        auto image = azrtti_cast<AZ::RPI::AttachmentImage*>(attachment->m_importedResource.get());
+                        if (image)
+                        {
+                            result = image;
+                            return AZ::RPI::PassFilterExecutionFlow::StopVisitingPasses;
+                        }
+                    }
+                    return AZ::RPI::PassFilterExecutionFlow::ContinueVisitingPasses;
+                });
+            return result;
+        };
+
+        auto skyView = findLut("SkyViewLUTTemplate", "SkyViewLUTOutput");
+        auto skyTransmittance = findLut("SkyTransmittanceLUTTemplate", "SkyTransmittanceLUTOutput");
+        if (!skyTransmittance)
+        {
+            // Выход трансмиссии соединён со входами соседних проходов;
+            // образ доступен и через входной слот.
+            skyTransmittance = findLut("SkyViewLUTTemplate", "SkyTransmittanceLUTInput");
+        }
+        if (!skyTransmittance)
+        {
+            skyTransmittance = findLut("SkyVolumeLUTTemplate", "SkyTransmittanceLUTInput");
+        }
+
+        if (skyView == m_skyViewLUT && skyTransmittance == m_skyTransmittanceLUT)
+        {
+            return;
+        }
+        AZ_Info(LogName, "Sky light LUTs: view %s, transmittance %s",
+            skyView ? "found" : "missing",
+            skyTransmittance ? "found" : "missing");
+        m_skyViewLUT = skyView;
+        m_skyTransmittanceLUT = skyTransmittance;
+        if (m_cloudscapeComputePass)
+        {
+            m_cloudscapeComputePass->SetSkyLightTextures(
+                skyView ? skyView : m_skyViewLUTFallback,
+                skyTransmittance ? skyTransmittance : m_skyTransmittanceLUTFallback,
+                skyView && skyTransmittance);
         }
     }
 
