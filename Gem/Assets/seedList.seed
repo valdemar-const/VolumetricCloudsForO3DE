@@ -1,0 +1,49 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "AZStd::vector<SeedInfo, allocator>",
+    "ClassData": [
+        {
+            "assetId": {
+                "guid": "{25259a69-58d8-5723-99f8-5b0e06ce5c93}"
+            },
+            "platformFlags": 255,
+            "pathHint": "passes/cloudscapecomputepassrequest.azasset"
+        },
+        {
+            "assetId": {
+                "guid": "{94a6eaac-19e5-58c1-bad5-56c41e1e39d7}"
+            },
+            "platformFlags": 255,
+            "pathHint": "passes/cloudscaperasterpassrequest.azasset"
+        },
+        {
+            "assetId": {
+                "guid": "{268955e9-e3f7-553e-9153-7692da47a83c}"
+            },
+            "platformFlags": 255,
+            "pathHint": "passes/cloudscapereprojectioncomputepassrequest.azasset"
+        },
+        {
+            "assetId": {
+                "guid": "{95d8b532-9d92-5024-b4a1-647e1f1d8377}"
+            },
+            "platformFlags": 255,
+            "pathHint": "passes/cloudtexturerasterpassrequest.azasset"
+        },
+        {
+            "assetId": {
+                "guid": "{f0cee123-7a07-5257-bbd9-715a854546f6}"
+            },
+            "platformFlags": 255,
+            "pathHint": "passes/cloudtexturepipelinedescriptor.azasset"
+        },
+        {
+            "assetId": {
+                "guid": "{2080ca17-0262-509f-81e9-110e18beb971}"
+            },
+            "platformFlags": 255,
+            "pathHint": "passes/volumetriccloudspasstemplates.azasset"
+        }
+    ]
+}
