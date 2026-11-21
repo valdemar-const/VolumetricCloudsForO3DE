@@ -111,7 +111,9 @@ namespace VolumetricClouds
             return;
         }
         auto toMs = [](AZ::RPI::Pass* pass) { return pass->GetLatestTimestampResult().GetDurationInNanoseconds() * 1.0e-6; };
-        AZ_Info("Cloudscape", "GPU ms: march %.3f, reprojection %.3f, raster %.3f\n",
+        // AZ_Printf пишет в Game.log лаунчера; AZ_Info новый логгер в лаунчере
+        // отфильтровывает, и замеры терялись.
+        AZ_Printf("Cloudscape", "GPU ms: march %.3f, reprojection %.3f, raster %.3f\n",
             toMs(m_cloudscapeComputePass), toMs(m_cloudscapeReprojectionPass), toMs(m_cloudscapeRenderPass));
     }
 
