@@ -372,6 +372,33 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         sunTransmittance = m_skyTransmittanceLUT.SampleLevel(ClampLinearSampler, transUv, 0).rgb;
     }
 
+    // Свет солнца для точки пробы: трансмиссия атмосферы и тень Земли.
+    // Каждая проба видит свой горизонт: вершина облака видит диск
+    // дольше подошвы, далёкое облако в стороне солнца - дольше
+    // ближнего. Ниже горизонта точки луч к солнцу упирается в шар, и
+    // точка уходит в тень Земли. LUT ниже горизонта даёт цвет кромки,
+    // поэтому тень задают отдельно. Полутень - угловой диаметр диска с
+    // рефракцией, около 0.6 градуса.
+    float3 GetSunTransmittanceAt(float3 worldPosKm)
+    {
+        if (m_skyLightParams.z < 0.5)
+        {
+            return float3(1.0, 1.0, 1.0);
+        }
+        const float bottomRadiusKm = m_skyLightParams.x;
+        const float topRadiusKm = m_skyLightParams.y;
+        const float radiusKm = length(worldPosKm);
+        const float heightKm = max(radiusKm - m_planetRadiusKm, 0.02);
+        const float viewHeightKm = bottomRadiusKm + heightKm;
+        const float sunZenithCos = dot(m_directionTowardsTheSun, worldPosKm / radiusKm);
+        const float horizonCos = -sqrt(max(0.0, 1.0 - (bottomRadiusKm * bottomRadiusKm) / (viewHeightKm * viewHeightKm)));
+        const float elevationAboveHorizon = asin(clamp(sunZenithCos, -1.0, 1.0)) - asin(clamp(horizonCos, -1.0, 1.0));
+        const float shadow = smoothstep(-0.0052, 0.0052, elevationAboveHorizon);
+        const float2 uv = SunTransmittanceLutUv(viewHeightKm, max(sunZenithCos, horizonCos + 1e-4),
+            bottomRadiusKm, topRadiusKm);
+        return m_skyTransmittanceLUT.SampleLevel(ClampLinearSampler, uv, 0).rgb * shadow;
+    }
+
     float3 GetAmbientLightColor(float heightFraction, float3 skyAmbientLuminance,
         float3 skyAmbientSunDelta, float viewSunCos)
     {
@@ -385,7 +412,7 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         const float3 ambientColor = lerp(constantColor, directionalColor, m_skyLightParams.z);
         // Сумеречный пол: после захода LUT неба чёрный, но дека ещё
         // ловит свет верхней атмосферы, и тень остаётся различимой.
-        const float3 twilightFloor = float3(0.05, 0.07, 0.11) * m_skyLightParams.w;
+        const float3 twilightFloor = float3(0.012, 0.017, 0.028) * m_skyLightParams.w;
         const float3 litAmbient = max(ambientColor, twilightFloor);
         // Основание видит тёмную землю и нижнюю часть облака, поэтому
         // получает половину яркости вершины.
@@ -914,10 +941,16 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     // volume.  
     int distanceMultipler = 1; //Makes sure we sample in increasing step length increments.
     float mipLevel = 0;
+    // Ширина конуса - около 6 градусов. При солнце у горизонта точки
+    // такой конус задевает слой сверху, хотя луч к солнцу идёт под
+    // подошвой: основание не получает свет снизу. У горизонта конус
+    // сужают до диска солнца.
+    const float sunUpCos = dot(normalize(rayWorldPosKm), directionTowardsTheSun);
+    const float coneSpread = lerp(0.005, 0.1, saturate(abs(sunUpCos) * 6.0));
 	for (int stepIdx = 0; stepIdx < NUM_LIGHT_SAMPLES; stepIdx++)
 	{
 
-        const float3 randomDirection = normalize(directionTowardsTheSun + NOISE_KERNEL[stepIdx] * 0.1);
+        const float3 randomDirection = normalize(directionTowardsTheSun + NOISE_KERNEL[stepIdx] * coneSpread);
         const float lightStepDistance = rayStepSizeKm * distanceMultipler;
 		float3 posInConeKm = rayWorldPosKm + randomDirection * lightStepDistance;
         float heightFraction = PassSrg::GetHeightFraction(posInConeKm);
@@ -925,7 +958,11 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
 		{
             // Only if we are inside the cloud formation spherical slab, we'll do calculations. 
 			// Always sample cheaply.
-			float sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, false);// float(stepIdx + 1) LOD);
+			// Солнце у горизонта точки светит под подошву. Дешёвый отсчёт
+			// без клубов основания видит ровное плоское дно и гасит этот
+			// свет. Поэтому ближние отсчёты берут полными, с рельефом дна.
+			const bool fullLightSample = sunUpCos < 0.1 && stepIdx < 4;
+			float sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample);
 			if(sampledCloudDensity > 0)
 			{
                 opticalDepth += sampledCloudDensity * lightStepDistance * eCoef;
@@ -990,7 +1027,6 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     const float sunCosine = saturate(dot(upDirection, directionTowardsTheSun));
     const float heightFraction = saturate(PassSrg::GetHeightFraction(rayWorldPosKm));
     luminance += PassSrg::m_sCoef * sunColor * (0.5 * GroundAlbedo / 3.14159265 * sunCosine * (1.0 - heightFraction));
-
     return luminance;
 }
 
@@ -1252,7 +1288,8 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         }
 
         const float stepTransmittance = exp(-eCoef * sampledCloudDensity * stepSizeKm);
-        const float3 luminance = GetMultiScatteredLuminance(rayWorldPosKm, lightStepSizeKm, rayDirection, sunTransmittance)
+        const float3 luminance = GetMultiScatteredLuminance(rayWorldPosKm, lightStepSizeKm, rayDirection,
+                PassSrg::GetSunTransmittanceAt(rayWorldPosKm))
             + PassSrg::GetAmbientLightColor(heightFraction, skyAmbientLuminance, skyAmbientSunDelta,
                 dot(rayDirection, PassSrg::m_directionTowardsTheSun));
 
