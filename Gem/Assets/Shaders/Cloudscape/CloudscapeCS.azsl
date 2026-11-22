@@ -1148,7 +1148,6 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     int zeroDensitySampleCount = 0;
     float t = 0.0;
     float prevT = 0.0;
-    bool isFirstStep = true;
 
     for (int iteration = 0; iteration < maxIterations && t < rayMarchDistanceKm; iteration++)
     {
@@ -1171,10 +1170,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             stepSizeKm = min(stepSizeKm, 0.025 + 0.008 * distanceFromCameraKm);
         }
 
-        // Первый шаг сдвинут шумом на долю шага: сдвиг убирает полосы от
-        // одинаковых для всех пикселей позиций сэмплов.
-        const float sampleT = isFirstStep ? t + jitter * stepSizeKm : t;
-        isFirstStep = false;
+        // Отсчёт берут внутри сегмента шага со сдвигом от шума.
+        // Без сдвига позиции сэмплов совпадают у всех пикселей, и
+        // вокруг камеры читаются оболочки шагов марша.
+        const float sampleT = t + jitter * stepSizeKm;
 
         const float3 rayWorldPosKm = interInfo.m_rayMarchStartPosKm + rayDirection * sampleT;
         const float heightFraction = PassSrg::GetHeightFraction(rayWorldPosKm);
@@ -1192,7 +1191,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
                 }
             }
             prevT = t;
-            t = sampleT + stepSizeKm;
+            t += stepSizeKm;
             continue;
         }
         zeroDensitySampleCount = 0;
@@ -1225,8 +1224,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         {
             break;
         }
+        // Луч продвигают на полную длину сегмента: продвижение от
+        // сдвинутого отсчёта накапливает сдвиг и укорачивает луч.
         prevT = t;
-        t = sampleT + stepSizeKm;
+        t += stepSizeKm;
     }
 
     float totalAlpha = 1.00 - totalTransmittance;
