@@ -304,11 +304,13 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     // Свет неба и трансмиссию солнца считают один раз на пиксель до
     // марша. Девять сэмплов LUT неба по трём высотам и трём азимутам к
     // солнцу дают среднюю яркость полусферы - ambient облаков (аналог
-    // DistantSkyLight в Unreal Engine). Один сэмпл LUT трансмиссии на
-    // середине слоя облаков гасит и красит солнце у горизонта.
-    void GetSkyLighting(float3 cameraPositionKm, out float3 skyAmbientLuminance, out float3 sunTransmittance)
+    // DistantSkyLight в Unreal Engine). Один сэмпл LUT трансмиссии
+    // берут на пересечении луча взгляда со сферой середины слоя.
+    void GetSkyLighting(float3 cameraPositionKm, float3 rayDirection, out float3 skyAmbientLuminance,
+        out float3 skyAmbientSunDelta, out float3 sunTransmittance)
     {
         skyAmbientLuminance = float3(0.0, 0.0, 0.0);
+        skyAmbientSunDelta = float3(0.0, 0.0, 0.0);
         sunTransmittance = float3(1.0, 1.0, 1.0);
         if (m_skyLightParams.z < 0.5)
         {
@@ -316,14 +318,33 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         }
         const float bottomRadiusKm = m_skyLightParams.x;
         const float topRadiusKm = m_skyLightParams.y;
-        const float3 upVector = normalize(cameraPositionKm);
-        const float viewHeightKm = max(length(cameraPositionKm), bottomRadiusKm + 0.05);
 
+        // Точку слоя берут на пересечении луча взгляда со сферой
+        // середины слоя. Зенит точки повёрнут к солнцу на центральный
+        // угол: облака в стороне солнца видят диск дольше точки над
+        // камерой, и закат гаснет градиентом, а не разом по всему кадру.
+        const float deckHeightKm = bottomRadiusKm
+            + m_cloudSlabDistanceAboveSeaLevelKm + 0.5 * m_cloudSlabThicknessKm;
+        const float b = dot(cameraPositionKm, rayDirection);
+        const float c = dot(cameraPositionKm, cameraPositionKm) - deckHeightKm * deckHeightKm;
+        const float disc = max(b * b - c, 0.0);
+        // Камера ниже середины слоя: луч выходит из сферы вперёд.
+        // Камера выше: берут первое пересечение сверху или саму камеру.
+        const float deckT = (c < 0.0) ? (-b + sqrt(disc)) : max(-b - sqrt(disc), 0.0);
+        const float3 deckPosKm = cameraPositionKm + rayDirection * deckT;
+        const float3 deckUp = normalize(deckPosKm);
+        const float deckViewHeightKm = max(length(deckPosKm), bottomRadiusKm + 0.05);
+
+        // Небо для ambient сэмплируют с высоты точки слоя, а не камеры:
+        // полусфера над слоем видит больше светлого неба у горизонта, и
+        // зашедшее солнце оставляет деку подсвеченной, а не чёрной.
         // Вес полосы высот - её телесный угол в доле полусферы.
         const float zenithCos[3] = { 0.875, 0.5, 0.125 };
         const float bandWeight[3] = { 0.25, 0.5, 0.25 };
         const float azimuthCos[3] = { 0.8, 0.0, -0.8 };
         float3 ambientSum = float3(0.0, 0.0, 0.0);
+        float3 ambientSunColumn = float3(0.0, 0.0, 0.0);
+        float3 ambientAntiColumn = float3(0.0, 0.0, 0.0);
         [unroll]
         for (int e = 0; e < 3; e++)
         {
@@ -331,23 +352,28 @@ ShaderResourceGroup PassSrg : SRG_PerPass
             for (int a = 0; a < 3; a++)
             {
                 const float2 uv = SkyViewLutUv(zenithCos[e], azimuthCos[a],
-                    viewHeightKm, bottomRadiusKm, topRadiusKm);
-                ambientSum += m_skyViewLUT.SampleLevel(ClampLinearSampler, uv, 0).rgb
-                    * (bandWeight[e] / 3.0);
+                    deckViewHeightKm, bottomRadiusKm, topRadiusKm);
+                const float3 sampleColor = m_skyViewLUT.SampleLevel(ClampLinearSampler, uv, 0).rgb;
+                ambientSum += sampleColor * (bandWeight[e] / 3.0);
+                ambientSunColumn += sampleColor * bandWeight[e] * saturate(azimuthCos[a]);
+                ambientAntiColumn += sampleColor * bandWeight[e] * saturate(-azimuthCos[a]);
             }
         }
         skyAmbientLuminance = ambientSum * m_skyLightParams.w;
+        // Первая гармоника неба по азимуту к солнцу: вид к солнцу
+        // получает тёплую половину неба, вид от солнца - холодную.
+        // Без этого тон деки не зависит от азимута.
+        skyAmbientSunDelta = (ambientSunColumn - ambientAntiColumn) * (m_skyLightParams.w / 3.0);
 
-        // Солнце сквозь атмосферу на середине слоя облаков.
-        const float deckHeightKm = bottomRadiusKm
-            + m_cloudSlabDistanceAboveSeaLevelKm + 0.5 * m_cloudSlabThicknessKm;
-        const float sunZenithCos = dot(m_directionTowardsTheSun, upVector);
-        const float2 transUv = SunTransmittanceLutUv(deckHeightKm, sunZenithCos,
+        // Трансмиссию солнца ищут по зениту точки слоя.
+        const float sunZenithCos = dot(m_directionTowardsTheSun, deckUp);
+        const float2 transUv = SunTransmittanceLutUv(deckViewHeightKm, sunZenithCos,
             bottomRadiusKm, topRadiusKm);
         sunTransmittance = m_skyTransmittanceLUT.SampleLevel(ClampLinearSampler, transUv, 0).rgb;
     }
 
-    float3 GetAmbientLightColor(float heightFraction, float3 skyAmbientLuminance)
+    float3 GetAmbientLightColor(float heightFraction, float3 skyAmbientLuminance,
+        float3 skyAmbientSunDelta, float viewSunCos)
     {
         static const float AmbientRadianceScale = 0.08;
         // Свет неба берут из LUT атмосферы, когда она есть: тон пасмурности
@@ -355,10 +381,15 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         // компонента, как раньше.
         const float3 constantColor = m_ambientLightColorAndIntensity.rgb
             * (m_ambientLightColorAndIntensity.a * m_sunColorAndIntensity.a * AmbientRadianceScale);
-        const float3 ambientColor = lerp(constantColor, skyAmbientLuminance, m_skyLightParams.z);
+        const float3 directionalColor = skyAmbientLuminance + skyAmbientSunDelta * (0.8 * viewSunCos);
+        const float3 ambientColor = lerp(constantColor, directionalColor, m_skyLightParams.z);
+        // Сумеречный пол: после захода LUT неба чёрный, но дека ещё
+        // ловит свет верхней атмосферы, и тень остаётся различимой.
+        const float3 twilightFloor = float3(0.05, 0.07, 0.11) * m_skyLightParams.w;
+        const float3 litAmbient = max(ambientColor, twilightFloor);
         // Основание видит тёмную землю и нижнюю часть облака, поэтому
-        // получает треть яркости вершины.
-        return m_sCoef * lerp(ambientColor * 0.33, ambientColor, saturate(heightFraction));
+        // получает половину яркости вершины.
+        return m_sCoef * lerp(litAmbient * 0.5, litAmbient, saturate(heightFraction));
     }
 
     float4 GetWeatherData(float3 worldPosKm)
@@ -907,6 +938,10 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
 
     // Трансмиссия атмосферы: солнце у горизонта тусклее и краснее.
     const float3 sunColor = PassSrg::GetScaledSunColor() * sunTransmittance;
+    // Тон трансмиссии красит только первый порядок рассеяния: фотон
+    // старших порядков выходит из облака ближе к белому. Без этого
+    // закатная дека одноцветно-красная и плоская.
+    const float sunLuma = dot(sunColor, float3(0.299, 0.587, 0.114));
     float3 luminance = 0.0;
     // In movies, per original "Oz" paper N (number of octaves) was used at value 8.
     // For games, 3 octaves should suffice.
@@ -914,7 +949,13 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     const float3 abc = PassSrg::m_multipleScatteringABC;
     float3 powABC = float3(1, 1, 1);
     const float cosViewSun = dot(PassSrg::m_directionTowardsTheSun, viewDirection);
-    const float powderWeight = 0.5 * saturate(0.5 - 0.5 * cosViewSun);
+    // Эффект powder затемняет тонкие края на солнце - у свежего снега
+    // край рассеивает внутрь меньше середины. На закате наоборот:
+    // свет пробивает тонкий край почти без поглощения, и кромка
+    // светится на просвет. Вес порошка гаснут по мере опускания
+    // солнца к горизонту точки пробы.
+    const float powderSunFactor = saturate(6.0 * dot(normalize(rayWorldPosKm), directionTowardsTheSun));
+    const float powderWeight = 0.5 * powderSunFactor * saturate(0.5 - 0.5 * cosViewSun);
     for (int N = 0; N < MAX_OCTAVES; N++)
     {
         // Beer Law
@@ -933,7 +974,8 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         const float powC = powABC.z;
         const float dualLobeHG = PassSrg::CalcDualLobePhaseFunction(viewDirection, powC, N == 0);
 
-        const float3 octaveLuminance = scatteringContribution * sunColor * dualLobeHG * (attenuatedTransmittance * powderSugar);
+        const float3 octaveSunColor = lerp(sunColor, sunLuma.xxx, 0.4 * N);
+        const float3 octaveLuminance = scatteringContribution * octaveSunColor * dualLobeHG * (attenuatedTransmittance * powderSugar);
         luminance += octaveLuminance; 
         
         powABC *= abc;
@@ -1099,8 +1141,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     float3 skyLightCameraPosKm = ViewSrg::m_worldPosition * 0.001;
     skyLightCameraPosKm.z += PassSrg::m_planetRadiusKm;
     float3 skyAmbientLuminance;
+    float3 skyAmbientSunDelta;
     float3 sunTransmittance;
-    PassSrg::GetSkyLighting(skyLightCameraPosKm, skyAmbientLuminance, sunTransmittance);
+    PassSrg::GetSkyLighting(skyLightCameraPosKm, interInfo.m_rayDirection, skyAmbientLuminance, skyAmbientSunDelta, sunTransmittance);
 
     // Start the RayMarch
     const float rayMarchDistanceKm = interInfo.m_rayMarchDistanceKm;
@@ -1136,10 +1179,13 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
     const float eCoef = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
 
-    // Мип шума выбирают по расстоянию до точки, а не по длине луча:
-    // облако рядом с камерой всегда получает мип 0 и полную деталь.
-    const float mipStartDistanceKm = 2.0;
-    const float mipEndDistanceKm = 40.0;
+    // Мип шума выбирают по экранному следу пикселя: на дистанции D
+    // пиксель накрывает D метров шума (тысячная радиана на пиксель).
+    // Базовый тексель - 128-я доля тайла; мип растёт как логарифм
+    // отношения. Линейная карта 2-40 км поднимала мип до предела уже
+    // на 20 км и стирала рельеф среднего плана.
+    const float noiseTileM = 1000.0 / PassSrg::m_uvwScale;
+    const float baseTexelM = noiseTileM / 128.0;
     const float maxMip = max(float(PassSrg::m_maxMipLevels) - 1.0, 0.0);
 
     const float uvwScale = PassSrg::m_uvwScale;
@@ -1177,7 +1223,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
         const float3 rayWorldPosKm = interInfo.m_rayMarchStartPosKm + rayDirection * sampleT;
         const float heightFraction = PassSrg::GetHeightFraction(rayWorldPosKm);
-        const float mipLevel = saturate((distanceFromCameraKm - mipStartDistanceKm) / (mipEndDistanceKm - mipStartDistanceKm)) * maxMip;
+        const float mipLevel = clamp(log2(max(distanceFromCameraKm * 1000.0 * 0.001 / baseTexelM, 1.0)), 0.0, maxMip);
         const float sampledCloudDensity = SampleCloudDensity(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace);
 
         if (sampledCloudDensity <= 0.0)
@@ -1206,7 +1252,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         }
 
         const float stepTransmittance = exp(-eCoef * sampledCloudDensity * stepSizeKm);
-        const float3 luminance = GetMultiScatteredLuminance(rayWorldPosKm, lightStepSizeKm, rayDirection, sunTransmittance) + PassSrg::GetAmbientLightColor(heightFraction, skyAmbientLuminance);
+        const float3 luminance = GetMultiScatteredLuminance(rayWorldPosKm, lightStepSizeKm, rayDirection, sunTransmittance)
+            + PassSrg::GetAmbientLightColor(heightFraction, skyAmbientLuminance, skyAmbientSunDelta,
+                dot(rayDirection, PassSrg::m_directionTowardsTheSun));
 
         // Энергосберегающее интегрирование по отрезку (Hillaire, Frostbite 2016).
         const float3 integScatt = (luminance - luminance * stepTransmittance) / eCoef;
