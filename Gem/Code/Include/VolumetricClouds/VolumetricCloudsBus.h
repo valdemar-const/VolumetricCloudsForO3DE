@@ -8,6 +8,9 @@
 
 #include <AzCore/EBus/EBus.h>
 #include <AzCore/Interface/Interface.h>
+#include <AzCore/Math/Color.h>
+#include <AzCore/Math/Vector3.h>
+#include <AzCore/std/tuple.h>
 
 #include <VolumetricClouds/VolumetricCloudsTypeIds.h>
 
@@ -59,6 +62,12 @@ namespace VolumetricClouds
         virtual void SetWindVelocity(const AZ::Vector3& velocity) = 0;
         virtual float GetCloudTopShiftKm() = 0;
         virtual void SetCloudTopShiftKm(float topShiftKm) = 0;
+        // Floating origin support.
+        // Accumulated shift of the level coordinate system relative to the
+        // true world (ENU) coordinates, in kilometers. Cloud noise stays
+        // anchored to the true world coordinates when the level shifts.
+        virtual AZ::Vector3 GetWorldOriginOffsetKm() = 0;
+        virtual void SetWorldOriginOffsetKm(const AZ::Vector3& offsetKm) = 0;
         // Cloud Material Properties 
         virtual const CloudMaterialProperties& GetCloudMaterialProperties() = 0;
         virtual void SetCloudMaterialProperties(const CloudMaterialProperties& cmp) = 0;

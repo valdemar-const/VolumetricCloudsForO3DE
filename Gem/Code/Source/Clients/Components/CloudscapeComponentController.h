@@ -110,6 +110,9 @@ namespace VolumetricClouds
         void SetWindVelocity(const AZ::Vector3& velocity) override;
         float GetCloudTopShiftKm() override;
         void SetCloudTopShiftKm(float topShiftKm) override;
+        // Floating origin
+        AZ::Vector3 GetWorldOriginOffsetKm() override;
+        void SetWorldOriginOffsetKm(const AZ::Vector3& offsetKm) override;
         // Cloud Material Properties
         const CloudMaterialProperties& GetCloudMaterialProperties() override;
         void SetCloudMaterialProperties(const CloudMaterialProperties& cmp) override;

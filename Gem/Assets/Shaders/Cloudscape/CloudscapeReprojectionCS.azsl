@@ -15,6 +15,11 @@
 
 ShaderResourceGroup PassSrg : SRG_PerPass
 {
+    // Floating origin: сдвиг координат уровня за прошлый кадр, метры.
+    // Точку облака возвращают в координаты прошлого кадра до проекции
+    // матрицей прошлого кадра.
+    float3 m_originShiftDeltaM;
+
     // Номер кадра 0..15: задаёт пиксель марша в блоке 2x2 и чётность
     // текстуры истории.
     uint m_pixelIndex4x4;
@@ -121,7 +126,10 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     const float3 rayDirection = normalize(farPosWS - ViewSrg::m_worldPosition);
     const float3 cloudPosWS = ViewSrg::m_worldPosition + rayDirection * (center.m_meanDepthKm * 1000.0);
 
-    const float4 clipPosPrev = mul(ViewSrg::m_viewProjectionPrevMatrix, float4(cloudPosWS, 1.0));
+    // Матрица прошлого кадра построена в координатах прошлого кадра:
+    // при перебазировании геоякоря точку возвращают в них вычитанием
+    // сдвига кадра. Обычно сдвиг нулевой.
+    const float4 clipPosPrev = mul(ViewSrg::m_viewProjectionPrevMatrix, float4(cloudPosWS - PassSrg::m_originShiftDeltaM, 1.0));
     const float2 ndcPrev = clipPosPrev.xy / clipPosPrev.w;
     const float2 uvPrev = ndcPrev * float2(0.5, -0.5) + 0.5;
     const float2 pixelPosPrev = uvPrev * float2(texDims);

@@ -165,6 +165,7 @@ namespace VolumetricClouds
                : (windDirection / windDirectionLength);
            m_shaderResourceGroup->SetConstant(m_windSpeedKmPerSecIndex, m_shaderConstantData->m_windSpeedKmPerSec);
            m_shaderResourceGroup->SetConstant(m_windDirectionIndex, windDirection);
+           m_shaderResourceGroup->SetConstant(m_worldOriginOffsetKmIndex, m_shaderConstantData->m_worldOriginOffsetKm);
            m_shaderResourceGroup->SetConstant(m_cloudTopOffsetKmIndex, m_shaderConstantData->m_cloudTopOffsetKm);
            m_shaderResourceGroup->SetConstant(m_cloudEdgeSharpnessIndex, m_shaderConstantData->m_cloudEdgeSharpness);
             m_shaderResourceGroup->SetConstant(m_overcastStartOktasIndex, m_shaderConstantData->m_overcastStartOktas);

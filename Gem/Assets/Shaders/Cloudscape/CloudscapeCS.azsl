@@ -106,6 +106,10 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     float m_weatherMapInfluence;
     float m_windSpeedKmPerSec; // Km/sec
     float3 m_windDirection;
+    // Floating origin: накопленный сдвиг координат уровня относительно
+    // мировых (ENU) координат, км. Шум облаков берут от координат уровня
+    // минус этот сдвиг.
+    float3 m_worldOriginOffsetKm;
     // Pushes the top of the clouds along the wind direction by this
     // distance. Useful for dramatic/artistic effects.
     float m_cloudTopOffsetKm;
@@ -1076,7 +1080,10 @@ bool GetCloudSlabIntersections(const float2 pixUV, inout AtmosphereIntersectionI
     const float distanceToPixel = length(pixelViewVec);
     const float3 rayDirection = pixelViewVec / distanceToPixel;
 
-    float3 cameraPositionKm = ViewSrg::m_worldPosition * 0.001;
+    // Сдвиг floating origin вычитают до пересчёта в систему центра
+    // планеты: слой и шум остаются в мировых (ENU) координатах при
+    // любом сдвиге координат уровня.
+    float3 cameraPositionKm = (ViewSrg::m_worldPosition * 0.001) - PassSrg::m_worldOriginOffsetKm;
     cameraPositionKm.z += PassSrg::m_planetRadiusKm;
 
     const float innerRadiusKm = PassSrg::m_planetRadiusKm + PassSrg::m_cloudSlabDistanceAboveSeaLevelKm;
@@ -1174,7 +1181,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
     // Свет неба и трансмиссию солнца берут один раз на пиксель: девять
     // сэмплов LUT неба и один сэмпл LUT трансмиссии.
-    float3 skyLightCameraPosKm = ViewSrg::m_worldPosition * 0.001;
+    // Сдвиг floating origin вычитают и здесь: LUT ищут по мировым
+    // координатам камеры.
+    float3 skyLightCameraPosKm = (ViewSrg::m_worldPosition * 0.001) - PassSrg::m_worldOriginOffsetKm;
     skyLightCameraPosKm.z += PassSrg::m_planetRadiusKm;
     float3 skyAmbientLuminance;
     float3 skyAmbientSunDelta;

@@ -660,6 +660,17 @@ namespace VolumetricClouds
             SubmitShaderConstantData();
         }
 
+        AZ::Vector3 CloudscapeComponentController::GetWorldOriginOffsetKm()
+        {
+            return m_configuration.m_shaderConstantData.m_worldOriginOffsetKm;
+        }
+
+        void CloudscapeComponentController::SetWorldOriginOffsetKm(const AZ::Vector3& offsetKm)
+        {
+            m_configuration.m_shaderConstantData.m_worldOriginOffsetKm = offsetKm;
+            SubmitShaderConstantData();
+        }
+
         const CloudMaterialProperties& CloudscapeComponentController::GetCloudMaterialProperties()
         {
             return m_configuration.m_shaderConstantData.m_cloudMaterialProperties;

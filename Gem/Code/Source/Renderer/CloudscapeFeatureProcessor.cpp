@@ -88,6 +88,17 @@ namespace VolumetricClouds
             const uint32_t pixelIndex4x4 = m_frameCounter % 16;
             passSrg->SetConstant(m_pixelIndex4x4Index, pixelIndex4x4);
 
+            // Компенсация репроекции при перебазировании геоякоря:
+            // матрица прошлого кадра построена в прошлых координатах
+            // уровня, точку облака возвращают в них вычитанием сдвига
+            // кадра. Обычно сдвиг нулевой.
+            const AZ::Vector3 worldOffsetKm = m_shaderConstantData
+                ? m_shaderConstantData->m_worldOriginOffsetKm
+                : AZ::Vector3::CreateZero();
+            const AZ::Vector3 originShiftDeltaM = (worldOffsetKm - m_prevWorldOriginOffsetKm) * 1000.0f;
+            passSrg->SetConstant(m_originShiftDeltaMIndex, originShiftDeltaM);
+            m_prevWorldOriginOffsetKm = worldOffsetKm;
+
             m_cloudscapeRenderPass->UpdateFrameCounter(m_frameCounter);
 
             LogGpuTiming();

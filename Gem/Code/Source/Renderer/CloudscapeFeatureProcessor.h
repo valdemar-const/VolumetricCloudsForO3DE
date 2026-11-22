@@ -127,8 +127,14 @@ namespace VolumetricClouds
 
         // Shader constants for m_cloudscapeReprojectionPass
         AZ::RHI::ShaderInputNameIndex m_pixelIndex4x4Index = "m_pixelIndex4x4";
+        // Сдвиг координат уровня за прошлый кадр, метры: репроекция
+        // компенсирует перебазирование геоякоря.
+        AZ::RHI::ShaderInputNameIndex m_originShiftDeltaMIndex = "m_originShiftDeltaM";
 
         const CloudscapeShaderConstantData* m_shaderConstantData = nullptr;
+
+        // Мировой сдвиг уровня из прошлого кадра репроекции, км.
+        AZ::Vector3 m_prevWorldOriginOffsetKm = AZ::Vector3::CreateZero();
 
         ////////////////////////////////////////////////////
 

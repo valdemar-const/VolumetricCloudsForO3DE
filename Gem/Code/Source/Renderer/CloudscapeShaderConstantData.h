@@ -78,6 +78,10 @@ namespace VolumetricClouds
         float m_globalCloudDensity = 1.0; // Не используют: плотность задают слои.
         float m_windSpeedKmPerSec = 0.015f;
         AZ::Vector3 m_windDirection = { 1.0f, 1.0f, 0.0f };
+        // Floating origin: накопленный сдвиг системы координат уровня
+        // относительно мировых (ENU) координат, км. Шум облаков берут от
+        // мировых координат: координаты уровня минус этот сдвиг.
+        AZ::Vector3 m_worldOriginOffsetKm = AZ::Vector3::CreateZero(); // DO NOT REFLECT (runtime only)
         // Pushes the top of the clouds along the wind direction by this
         // distance. Useful for dramatic/artistic effects.
         float m_cloudTopOffsetKm = 0.0;
