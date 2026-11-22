@@ -195,10 +195,12 @@ namespace VolumetricClouds
            CloudLayerParams stratus;
            CloudLayerParams stratocumulus;
            CloudLayerParams cumulus;
-           m_shaderConstantData->GetLayerParams(stratus, stratocumulus, cumulus);
+           CloudLayerParams altocumulus;
+           m_shaderConstantData->GetLayerParams(stratus, stratocumulus, cumulus, altocumulus);
            setCloudLayer(stratus, m_stratusLayerIndex, m_stratusShapeIndex);
            setCloudLayer(stratocumulus, m_stratocumulusLayerIndex, m_stratocumulusShapeIndex);
            setCloudLayer(cumulus, m_cumulusLayerIndex, m_cumulusShapeIndex);
+           setCloudLayer(altocumulus, m_altocumulusLayerIndex, m_altocumulusShapeIndex);
            m_shaderResourceGroup->SetConstant(m_phaseBackLobeGIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeG);
            m_shaderResourceGroup->SetConstant(m_phaseBackLobeWeightIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeWeight);
 

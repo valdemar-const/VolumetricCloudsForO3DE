@@ -21,6 +21,8 @@ namespace VolumetricClouds
     AZ_TYPE_INFO_WITH_NAME_IMPL(StratocumulusLayer, "VolumetricClouds::StratocumulusLayer", StratocumulusLayerTypeId);
     AZ_CLASS_ALLOCATOR_IMPL(CumulusLayer, AZ::SystemAllocator);
     AZ_TYPE_INFO_WITH_NAME_IMPL(CumulusLayer, "VolumetricClouds::CumulusLayer", CumulusLayerTypeId);
+    AZ_CLASS_ALLOCATOR_IMPL(AltocumulusLayer, AZ::SystemAllocator);
+    AZ_TYPE_INFO_WITH_NAME_IMPL(AltocumulusLayer, "VolumetricClouds::AltocumulusLayer", AltocumulusLayerTypeId);
 
     namespace
     {
@@ -268,6 +270,59 @@ namespace VolumetricClouds
         params.m_density = 0.3f;
         params.m_topVariation = Lerp(0.3f, 0.7f, (development - 1.0f) * 0.5f);
         params.m_baseRelief = 0.6f;
+        ApplyAdvanced(m_advanced, params);
+        return params;
+    }
+
+    void AltocumulusLayer::Reflect(AZ::ReflectContext* context)
+    {
+        if (auto serializeContext = azrtti_cast<AZ::SerializeContext*>(context))
+        {
+            serializeContext->Class<AltocumulusLayer>()
+                ->Version(1)
+                ->Field("CoverOktas", &AltocumulusLayer::m_coverOktas)
+                ->Field("BaseAltitudeKm", &AltocumulusLayer::m_baseAltitudeKm)
+                ->Field("Opacity", &AltocumulusLayer::m_opacity)
+                ->Field("Advanced", &AltocumulusLayer::m_advanced)
+                ;
+
+            if (auto editContext = serializeContext->GetEditContext())
+            {
+                auto builder = editContext->Class<AltocumulusLayer>("Altocumulus",
+                    "Mid-level sheet of small regularly arranged cloudlets, 2-6 km.");
+                builder->ClassElement(AZ::Edit::ClassElements::EditorData, "")
+                    ->Attribute(AZ::Edit::Attributes::AutoExpand, true);
+                ReflectCover<AltocumulusLayer>(builder, 8.0f);
+                ReflectBase<AltocumulusLayer>(builder, 2.0f, 6.0f);
+                builder->DataElement(AZ::Edit::UIHandlers::Slider, &AltocumulusLayer::m_opacity, "Opacity", OpacityTooltip)
+                    ->Attribute(AZ::Edit::Attributes::Min, 0.0f)
+                    ->Attribute(AZ::Edit::Attributes::Max, 1.0f);
+                ReflectAdvanced<AltocumulusLayer>(builder);
+            }
+        }
+    }
+
+    bool AltocumulusLayer::operator==(const AltocumulusLayer& rhs) const
+    {
+        return AZ::IsClose(m_coverOktas, rhs.m_coverOktas) &&
+               AZ::IsClose(m_baseAltitudeKm, rhs.m_baseAltitudeKm) &&
+               AZ::IsClose(m_opacity, rhs.m_opacity) &&
+               m_advanced == rhs.m_advanced;
+    }
+
+    // Толщина высокослоистых кучевых 200-800 м. Элементы лежат рядами
+    // одной высоты: разброс вершин мал, подошва ровнее, чем у
+    // слоисто-кучевых. Плотность выше слоисто-кучевых: тонкие элементы
+    // без плотности не дают теней между барашками.
+    CloudLayerParams AltocumulusLayer::GetParams() const
+    {
+        CloudLayerParams params;
+        params.m_baseKm = AZStd::clamp(m_baseAltitudeKm, 2.0f, 6.0f);
+        params.m_thicknessKm = Lerp(0.2f, 0.8f, m_opacity);
+        params.m_cover = AZStd::clamp(m_coverOktas, 0.0f, 8.0f) / 8.0f;
+        params.m_density = Lerp(0.3f, 0.65f, m_opacity);
+        params.m_topVariation = 0.5f;
+        params.m_baseRelief = 0.3f;
         ApplyAdvanced(m_advanced, params);
         return params;
     }

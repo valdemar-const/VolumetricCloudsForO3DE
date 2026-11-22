@@ -142,6 +142,8 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     float4 m_stratocumulusShape;
     float4 m_cumulusLayer;
     float4 m_cumulusShape;
+    float4 m_altocumulusLayer;
+    float4 m_altocumulusShape;
 
     Texture2D<float2> m_depthStencilTexture;
     Sampler ClampPointSampler
@@ -577,7 +579,7 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
 //        cloud slab.
 float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise)
 {
-    if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z <= 0.0)
+    if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
     {
         return 0.0;
     }
@@ -654,8 +656,8 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     const float2 patchUv = worldPosKm.xy * PatchNoiseScalePerKm;
     const float3 patchA = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, float3(patchUv, 0.71), 3.0).rbg;
     const float3 patchB = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, float3(patchUv + float2(0.37, 0.61), 0.29), 3.0).rbg;
-    float3 patchNoise = saturate(0.5 + 1.5 * (patchA - patchB));
-    patchNoise = lerp(patchNoise, weatherData.rrr, PassSrg::m_weatherMapInfluence);
+    float4 patchNoise = saturate(0.5 + 1.5 * float4(patchA - patchB, patchA.r - patchA.g));
+    patchNoise = lerp(patchNoise, weatherData.rrrr, PassSrg::m_weatherMapInfluence);
 
     // Шум клубов основания берут только у оснований слоев и только для
     // полных отсчётов: выше основания он не влияет на форму, а отсчёты
@@ -666,7 +668,8 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     const bool nearBase = sampleHighFreqNoise && (
         (PassSrg::m_stratusLayer.z > 0.0 && heightFraction < PassSrg::m_stratusLayer.x + PassSrg::m_stratusShape.y + 0.25 * PassSrg::m_stratusLayer.y) ||
         (PassSrg::m_stratocumulusLayer.z > 0.0 && heightFraction < PassSrg::m_stratocumulusLayer.x + PassSrg::m_stratocumulusShape.y + 0.25 * PassSrg::m_stratocumulusLayer.y) ||
-        (PassSrg::m_cumulusLayer.z > 0.0 && heightFraction < PassSrg::m_cumulusLayer.x + PassSrg::m_cumulusShape.y + 0.25 * PassSrg::m_cumulusLayer.y));
+        (PassSrg::m_cumulusLayer.z > 0.0 && heightFraction < PassSrg::m_cumulusLayer.x + PassSrg::m_cumulusShape.y + 0.25 * PassSrg::m_cumulusLayer.y) ||
+        (PassSrg::m_altocumulusLayer.z > 0.0 && heightFraction < PassSrg::m_altocumulusLayer.x + PassSrg::m_altocumulusShape.y + 0.25 * PassSrg::m_altocumulusLayer.y));
     if (nearBase)
     {
         // Частота в 1.5 раза выше формы даёт клубы шириной около километра.
@@ -705,6 +708,65 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
         noise.m_detailStrength = detailFade * 0.35;
     }
 
+    // Высокослоистые кучевые: элементы мельче кучевых примерно в восемь
+    // раз, около 450-500 м. По атласу WMO видимая ширина элемента Ac
+    // равна 1-5 градусам: с земли при базе 3 км это 50-300 м, с большой
+    // дистанции элементы сливаются в ряды. Шум Уорли на одной частоте
+    // даёт решётку с постоянным шагом, поэтому домен формы искажают
+    // дважды: медленный сдвиг канавами базового шума рвёт ряды на
+    // кластеры, а сдвиг канавами отсчёта на НЕСОИЗМЕРИМОЙ частоте
+    // джиттерит элементы порознь. Сдвиг семенем той же частоты
+    // раскидывал элементы парами и давал шахматный узор. Мип поднимают
+    // на log2 частоты, иначе мелкие элементы шумят вдали.
+    CloudNoiseSample acNoise = noise;
+    if (PassSrg::m_altocumulusLayer.z > 0.0)
+    {
+        static const float AcFrequencyScale = 8.0;
+        static const float AcDetailFrequencyScale = AcFrequencyScale * 1.5;
+        static const float AcWarpFrequencyScale = 13.0;
+        // Сид джиттера берут только в полных отсчётах: отсчёты света
+        // идут по шесть на каждый шаг марша, и точное положение
+        // элемента для окклюзии не нужно - там хватает медленного
+        // искажения базового шума.
+        float3 acUvw = uvw * AcFrequencyScale + (lowFreqNoises.gba - 0.5) * 0.35;
+        if (sampleHighFreqNoise)
+        {
+            const float4 acSeed = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+                uvw * AcWarpFrequencyScale, mipLevel + 3.7 * saturate(mipLevel));
+            acUvw += (acSeed.gba - 0.5) * 0.4;
+        }
+        const float4 acLowFreqNoises = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+            acUvw, mipLevel + 3.0 * saturate(mipLevel));
+        const float acLowFreqFBM = acLowFreqNoises.g * 0.625
+                         + acLowFreqNoises.b * 0.25
+                         + acLowFreqNoises.a * 0.125;
+        acNoise.m_shape = Remap(acLowFreqNoises.r, acLowFreqFBM - 1.0, 1.0, 0.0, 1.0);
+        // Вдали мелкую форму Ac сменяет форма базового масштаба: ячейки
+        // в полкилометра на высоких мипах читаются ромбической «вафлей»
+        // у горизонта, а облака дальше 20-30 км и впрямь теряют чёткость.
+        acNoise.m_shape = lerp(acNoise.m_shape, noise.m_shape, saturate(mipLevel / 3.0));
+        // Вершины, их высота и клубы основания - по шуму частоты
+        // элемента: соседние барашки разной высоты, изнанка слоя
+        // бугристая. На дистанции переопределения гаснут: на высоких
+        // мипах мелкий рельеф превращается в муар и дуги, и далёкая
+        // изнанка возвращается к общему рельефу слоёв.
+        const float acDetailFade = saturate(1.0 - mipLevel / 3.0);
+        acNoise.m_topNoise = lerp(noise.m_topNoise, acLowFreqNoises.b, 0.6 * acDetailFade);
+        acNoise.m_weatherHeight = lerp(noise.m_weatherHeight, acLowFreqNoises.b, 0.7 * acDetailFade);
+        acNoise.m_relief = lerp(noise.m_relief, saturate((0.7 * acLowFreqNoises.g + 0.3 * acLowFreqFBM - 0.3) * 2.0), 0.6 * acDetailFade);
+
+        acNoise.m_detailFBM = 0.0;
+        if (sampleHighFreqNoise)
+        {
+            const float3 acDetailUvw = uvw * AcDetailFrequencyScale + (acLowFreqNoises.gba - 0.5) * 0.15;
+            const float3 acHighFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+                acDetailUvw, mipLevel + 3.6 * saturate(mipLevel)).gba;
+            acNoise.m_detailFBM = acHighFreqNoise.r * 0.625
+                          + acHighFreqNoise.g * 0.25
+                          + acHighFreqNoise.b * 0.125;
+        }
+    }
+
     CloudTypeCharacter stratus;
     stratus.m_noiseFlatten = 0.6;
     stratus.m_topRampStart = 0.5;
@@ -738,11 +800,28 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     cumulus.m_coverageKnotsHi = float3(0.4132, 0.4388, 0.51);
     cumulus.m_overcast = 0.0;
 
+    // Высокослоистые кучевые: элементы одного размера, рядами, с ровной
+    // подошвой. Узлы порога выше слоисто-кучевых: у искажённого мелкого
+    // шума плотнее хвост высоких значений, и порог слоисто-кучевых давил
+    // 7/8 неба при балле 4. Узлы переснимут замером вместе с остальными
+    // родами.
+    CloudTypeCharacter altocumulus;
+    altocumulus.m_noiseFlatten = 0.2;
+    altocumulus.m_topRampStart = 0.35;
+    altocumulus.m_topExponent = 2.0;
+    altocumulus.m_baseDensity = 0.6;
+    altocumulus.m_patchNoise = patchNoise.w;
+    altocumulus.m_patchContrast = 1.0;
+    altocumulus.m_coverageKnotsLo = float4(0.31, 0.36, 0.40, 0.43);
+    altocumulus.m_coverageKnotsHi = float3(0.45, 0.48, 0.55);
+    altocumulus.m_overcast = 1.0;
+
     // Слои складывают по максимуму: в месте перекрытия слоев плотность
     // не удваивается.
     float density = EvaluateCloudType(heightFraction, PassSrg::m_stratusLayer, PassSrg::m_stratusShape, stratus, noise);
     density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_stratocumulusLayer, PassSrg::m_stratocumulusShape, stratocumulus, noise));
     density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_cumulusLayer, PassSrg::m_cumulusShape, cumulus, noise));
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_altocumulusLayer, PassSrg::m_altocumulusShape, altocumulus, acNoise));
 
     return density * weatherData.a * 2.0;
 }

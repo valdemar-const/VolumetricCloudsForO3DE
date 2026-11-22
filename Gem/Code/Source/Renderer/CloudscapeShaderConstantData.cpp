@@ -21,11 +21,13 @@ namespace VolumetricClouds
     AZ_TYPE_INFO_WITH_NAME_IMPL(CloudscapeShaderConstantData, "VolumetricClouds::CloudscapeShaderConstantData", CloudscapeShaderConstantDataTypeId);
     AZ_RTTI_NO_TYPE_INFO_IMPL(CloudscapeShaderConstantData);
 
-    void CloudscapeShaderConstantData::GetLayerParams(CloudLayerParams& stratus, CloudLayerParams& stratocumulus, CloudLayerParams& cumulus) const
+    void CloudscapeShaderConstantData::GetLayerParams(CloudLayerParams& stratus, CloudLayerParams& stratocumulus, CloudLayerParams& cumulus,
+        CloudLayerParams& altocumulus) const
     {
         stratus = m_stratus.GetParams();
         stratocumulus = m_stratocumulus.GetParams();
         cumulus = m_cumulus.GetParams();
+        altocumulus = m_altocumulus.GetParams();
 
         // Слоистые облака под слоисто-кучевыми: вершину слоистых держат на
         // 50 м ниже основания слоисто-кучевых, сначала опуская основание,
@@ -45,8 +47,8 @@ namespace VolumetricClouds
 
     void CloudscapeShaderConstantData::GetEffectiveSlab(float& baseKm, float& thicknessKm) const
     {
-        CloudLayerParams layers[3];
-        GetLayerParams(layers[0], layers[1], layers[2]);
+        CloudLayerParams layers[4];
+        GetLayerParams(layers[0], layers[1], layers[2], layers[3]);
         float minKm = AZStd::numeric_limits<float>::max();
         float maxKm = AZStd::numeric_limits<float>::lowest();
         for (const CloudLayerParams& layer : layers)
@@ -74,6 +76,7 @@ namespace VolumetricClouds
         StratusLayer::Reflect(context);
         StratocumulusLayer::Reflect(context);
         CumulusLayer::Reflect(context);
+        AltocumulusLayer::Reflect(context);
 
         if (auto serializeContext = azrtti_cast<AZ::SerializeContext*>(context))
         {
@@ -105,6 +108,7 @@ namespace VolumetricClouds
                 ->Field("Stratus", &CloudscapeShaderConstantData::m_stratus)
                 ->Field("Stratocumulus", &CloudscapeShaderConstantData::m_stratocumulus)
                 ->Field("Cumulus", &CloudscapeShaderConstantData::m_cumulus)
+                ->Field("Altocumulus", &CloudscapeShaderConstantData::m_altocumulus)
                 ->Field("CloudMaterialProperties", &CloudscapeShaderConstantData::m_cloudMaterialProperties)
                 ;
 
@@ -120,6 +124,7 @@ namespace VolumetricClouds
                         ->DataElement(AZ::Edit::UIHandlers::Default, &CloudscapeShaderConstantData::m_stratus, "Stratus", "Low uniform grey sheet. It always stays below the stratocumulus layer.")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &CloudscapeShaderConstantData::m_stratocumulus, "Stratocumulus", "Low layer of flat lumpy cloud patches.")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &CloudscapeShaderConstantData::m_cumulus, "Cumulus", "Separate clouds with dome tops.")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &CloudscapeShaderConstantData::m_altocumulus, "Altocumulus", "Mid-level sheet of small regularly arranged cloudlets, 2-6 km.")
                         ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_weatherMapSizeKm, "Weather Map Size", "Length of the weather map side in the world. Used only with a weather map.")
                             ->Attribute(AZ::Edit::Attributes::Suffix, " Km")
                             ->Attribute(AZ::Edit::Attributes::Min, 1.0)
@@ -230,6 +235,7 @@ namespace VolumetricClouds
                m_stratus == rhs.m_stratus &&
                m_stratocumulus == rhs.m_stratocumulus &&
                m_cumulus == rhs.m_cumulus &&
+               m_altocumulus == rhs.m_altocumulus &&
                (m_cloudMaterialProperties == rhs.m_cloudMaterialProperties)
                ;
     }

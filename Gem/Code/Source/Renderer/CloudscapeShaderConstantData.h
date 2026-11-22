@@ -111,10 +111,12 @@ namespace VolumetricClouds
         StratusLayer m_stratus;
         StratocumulusLayer m_stratocumulus;
         CumulusLayer m_cumulus;
+        AltocumulusLayer m_altocumulus;
 
         // Значения слоев для шейдера. Слоистые облака держатся ниже
         // слоисто-кучевых: при пересечении слоистые опускаются.
-        void GetLayerParams(CloudLayerParams& stratus, CloudLayerParams& stratocumulus, CloudLayerParams& cumulus) const;
+        void GetLayerParams(CloudLayerParams& stratus, CloudLayerParams& stratocumulus, CloudLayerParams& cumulus,
+            CloudLayerParams& altocumulus) const;
         // Нижняя граница и толщина слоя облаков, км. Без активных слоев
         // возвращает m_cloudSlabDistanceAboveSeaLevelKm и m_cloudSlabThicknessKm.
         void GetEffectiveSlab(float& baseKm, float& thicknessKm) const;

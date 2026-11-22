@@ -110,6 +110,8 @@ namespace VolumetricClouds
         AZ::RHI::ShaderInputNameIndex m_stratocumulusShapeIndex = "m_stratocumulusShape";
         AZ::RHI::ShaderInputNameIndex m_cumulusLayerIndex = "m_cumulusLayer";
         AZ::RHI::ShaderInputNameIndex m_cumulusShapeIndex = "m_cumulusShape";
+        AZ::RHI::ShaderInputNameIndex m_altocumulusLayerIndex = "m_altocumulusLayer";
+        AZ::RHI::ShaderInputNameIndex m_altocumulusShapeIndex = "m_altocumulusShape";
         AZ::RHI::ShaderInputNameIndex m_phaseBackLobeGIndex = "m_phaseBackLobeG";
         AZ::RHI::ShaderInputNameIndex m_phaseBackLobeWeightIndex = "m_phaseBackLobeWeight";
 

@@ -111,4 +111,29 @@ namespace VolumetricClouds
         float m_development = 2.0f;
         CloudLayerAdvanced m_advanced;
     };
+
+    // Высокослоистые кучевые облака (Altocumulus, Ac): слой мелких
+    // барашков среднего яруса, 2-6 км. Элементы одного размера лежат
+    // стройными рядами; подошва слоя ровная.
+    struct AltocumulusLayer
+    {
+        AZ_CLASS_ALLOCATOR_DECL;
+        AZ_TYPE_INFO_WITH_NAME_DECL(AltocumulusLayer);
+
+        static void Reflect(AZ::ReflectContext* context);
+
+        bool operator==(const AltocumulusLayer& rhs) const;
+        bool operator!=(const AltocumulusLayer& rhs) const { return !(*this == rhs); }
+
+        CloudLayerParams GetParams() const;
+
+        // Балл в октах, 0..8. Слой выключен по умолчанию: сцены,
+        // сохранённые до появления рода, вид неба не меняют.
+        float m_coverOktas = 0.0f;
+        float m_baseAltitudeKm = 3.0f;
+        // 0 - translucidus (солнце видно сквозь просветы между
+        // элементами), 1 - opacus (слой закрывает солнце).
+        float m_opacity = 0.5f;
+        CloudLayerAdvanced m_advanced;
+    };
 } // namespace VolumetricClouds
