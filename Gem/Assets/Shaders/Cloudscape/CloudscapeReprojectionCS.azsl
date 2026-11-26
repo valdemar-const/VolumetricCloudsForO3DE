@@ -32,11 +32,19 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     Texture2D<float2> m_depthStencilTexture;
 }
 
-// Доля нового сэмпла для пикселя марша. Меньшее значение сильнее
-// усредняет сдвиг старта луча, но дольше тянет шлейф при движении.
-static const float TracedPixelBlend = 0.2;
-// Доля интерполированного сэмпла для остальных пикселей блока.
-static const float UpsampledPixelBlend = 0.1;
+// Доли нового сэмпла для ближнего облака: пикселя марша и остальных
+// пикселей блока. Меньшее значение сильнее усредняет сдвиг старта луча,
+// но дольше тянет шлейф при движении.
+static const float TracedPixelBlend = 0.1;
+static const float UpsampledPixelBlend = 0.05;
+// Доли нового сэмпла для дальнего облака. Шаг марша у горизонта крупнее
+// элементов облаков, и отсчёт попадает в элемент или мимо по сдвигу
+// старта: кадр сыплет от кадра к кадру. Параллакс дальних облаков мал,
+// перенос истории точен, поэтому их накапливают дольше.
+static const float TracedPixelBlendFar = 0.03;
+static const float UpsampledPixelBlendFar = 0.02;
+static const float HistoryNearDepthKm = 5.0;
+static const float HistoryFarDepthKm = 40.0;
 // Ширина границ истории в сигмах сэмплов соседних блоков.
 static const float HistoryClipSigma = 1.25;
 
@@ -106,8 +114,11 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     }
     moment1 /= 9.0;
     const float4 sigma = sqrt(max(moment2 / 9.0 - moment1 * moment1, 0.0));
-    const float4 minColor = moment1 - HistoryClipSigma * sigma;
-    const float4 maxColor = moment1 + HistoryClipSigma * sigma;
+    // Нижнюю границу не опускают ниже нуля: яркость и непрозрачность
+    // неотрицательны. С границей ниже нуля ясный пиксель рядом с ярким
+    // облаком получал отрицательную историю и оставался чёрной точкой.
+    const float4 minColor = max(moment1 - HistoryClipSigma * sigma, 0.0);
+    const float4 maxColor = max(moment1 + HistoryClipSigma * sigma, minColor);
 
     // Интерполяция сэмплов этого кадра в точке пикселя: сэмпл блока
     // лежит в пикселе blockLoc * CloudBlockSize + tracedOffset.
@@ -145,17 +156,20 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
         isHistoryValid = all(isfinite(history));
     }
 
+    const float farWeight = saturate((center.m_meanDepthKm - HistoryNearDepthKm) / (HistoryFarDepthKm - HistoryNearDepthKm));
+    const float tracedBlend = lerp(TracedPixelBlend, TracedPixelBlendFar, farWeight);
+    const float upsampledBlend = lerp(UpsampledPixelBlend, UpsampledPixelBlendFar, farWeight);
     float4 result;
     if (isTracedPixel)
     {
         result = isHistoryValid
-            ? lerp(clamp(history, minColor, maxColor), center.m_color, TracedPixelBlend)
+            ? lerp(clamp(history, minColor, maxColor), center.m_color, tracedBlend)
             : center.m_color;
     }
     else
     {
         result = isHistoryValid
-            ? lerp(clamp(history, minColor, maxColor), upsampled, UpsampledPixelBlend)
+            ? lerp(clamp(history, minColor, maxColor), upsampled, upsampledBlend)
             : upsampled;
     }
 

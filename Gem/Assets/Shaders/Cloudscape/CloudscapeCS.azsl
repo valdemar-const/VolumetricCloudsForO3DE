@@ -646,6 +646,25 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
         return 0.0;
     }
 
+    // Плотность слоя отлична от нуля только в полосе слоя по высоте
+    // (EvaluateCloudType). Вне всех полос шум не сэмплируют: пустые
+    // пробы марша и все шесть проб света на шаг идут без отсчётов текстур.
+    {
+        const float4 stratusLayer = PassSrg::m_stratusLayer;
+        const float4 stratocumulusLayer = PassSrg::m_stratocumulusLayer;
+        const float4 cumulusLayer = PassSrg::m_cumulusLayer;
+        const float4 altocumulusLayer = PassSrg::m_altocumulusLayer;
+        const bool insideAnyLayer =
+            (stratusLayer.z > 0.0 && heightFraction >= stratusLayer.x && heightFraction <= stratusLayer.x + stratusLayer.y) ||
+            (stratocumulusLayer.z > 0.0 && heightFraction >= stratocumulusLayer.x && heightFraction <= stratocumulusLayer.x + stratocumulusLayer.y) ||
+            (cumulusLayer.z > 0.0 && heightFraction >= cumulusLayer.x && heightFraction <= cumulusLayer.x + cumulusLayer.y) ||
+            (altocumulusLayer.z > 0.0 && heightFraction >= altocumulusLayer.x && heightFraction <= altocumulusLayer.x + altocumulusLayer.y);
+        if (!insideAnyLayer)
+        {
+            return 0.0;
+        }
+    }
+
     worldPosKm = PassSrg::ApplyWindEffect(worldPosKm, heightFraction);
 
     // This is very important when sampling the Texture3D. Even though
@@ -781,7 +800,12 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     // раскидывал элементы парами и давал шахматный узор. Мип поднимают
     // на log2 частоты, иначе мелкие элементы шумят вдали.
     CloudNoiseSample acNoise = noise;
-    if (PassSrg::m_altocumulusLayer.z > 0.0)
+    // Отсчёты Ac берут только в полосе Ac: вне полосы плотность Ac равна
+    // нулю, а на каждый отсчёт уходило два-четыре сэмпла текстуры.
+    const float4 altocumulusLayerBand = PassSrg::m_altocumulusLayer;
+    if (altocumulusLayerBand.z > 0.0
+        && heightFraction >= altocumulusLayerBand.x
+        && heightFraction <= altocumulusLayerBand.x + altocumulusLayerBand.y)
     {
         static const float AcFrequencyScale = 8.0;
         static const float AcDetailFrequencyScale = AcFrequencyScale * 1.5;
