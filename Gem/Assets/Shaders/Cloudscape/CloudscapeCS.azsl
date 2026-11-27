@@ -118,6 +118,19 @@ partial ShaderResourceGroup PassSrg
         AddressW = Clamp;
     };
 
+    // Максимальная плотность блока 8x8x8 вокселей, сетка 64x64x15.
+    // Пустой блок марш проходит одним шагом.
+    Texture3D<float> m_occupancyVolume;
+    Sampler VolumePointSampler
+    {
+        MinFilter = Point;
+        MagFilter = Point;
+        MipFilter = Point;
+        AddressU = Wrap;
+        AddressV = Wrap;
+        AddressW = Clamp;
+    };
+
     // Каскад i: x, y - номер клетки левого нижнего угла окна в системе
     // воздуха, z - воксель, км.
     [[pad_to(16)]]
@@ -419,6 +432,45 @@ float SampleVolumeDensity(float3 worldPosKm, float distanceKm)
         density = lerp(density, nextDensity, blend);
     }
     return density;
+}
+
+static const float VolumeBlockCells = 8.0;
+// Блок с максимумом плотности ниже порога считает вклад в кадр невидимым.
+static const float VolumeEmptyBlockDensity = 0.002;
+
+// Максимальная плотность блока 8x8x8, в котором лежит точка.
+float SampleVolumeOccupancy(int cascade, float3 worldPosKm)
+{
+    const float4 window = PassSrg::m_cascadeWindow[cascade];
+    const float4 layout = PassSrg::m_cascadeLayout[cascade];
+    const float2 block = (worldPosKm.xy - PassSrg::m_windOffsetKm.xy) / window.z / VolumeBlockCells;
+    const float heightKm = length(worldPosKm) - PassSrg::m_planetRadiusKm;
+    const float blockLayers = max(layout.y / VolumeBlockCells, 1.0);
+    // Слой занятости берут в центре текселя: выборка точечная.
+    const float blockZ = clamp(floor((heightKm - layout.z) / layout.w / VolumeBlockCells) + 0.5, 0.5, blockLayers - 0.5);
+    const float3 uvw = float3(block / (VolumeGridSize / VolumeBlockCells), (layout.x / VolumeBlockCells + blockZ) / 15.0);
+    return PassSrg::m_occupancyVolume.SampleLevel(PassSrg::VolumePointSampler, uvw, 0).r;
+}
+
+// Расстояние до выхода из блока 8x8x8 вдоль луча, км.
+float VolumeBlockExitDistance(int cascade, float3 worldPosKm, float3 rayDirectionKm)
+{
+    const float4 window = PassSrg::m_cascadeWindow[cascade];
+    const float4 layout = PassSrg::m_cascadeLayout[cascade];
+    const float3 blockSizeKm = float3(window.z, window.z, layout.w) * VolumeBlockCells;
+    const float radiusKm = length(worldPosKm);
+    const float heightKm = radiusKm - PassSrg::m_planetRadiusKm;
+    // Положение и скорость в долях блока по каждой оси. Высота вдоль луча
+    // меняется как проекция направления на радиус.
+    const float3 blockPosKm = float3(worldPosKm.xy - PassSrg::m_windOffsetKm.xy, heightKm - layout.z);
+    const float3 dirKm = float3(rayDirectionKm.xy, dot(worldPosKm, rayDirectionKm) / radiusKm);
+    const float3 local = blockPosKm / blockSizeKm;
+    const float3 speed = dirKm / blockSizeKm;
+    float3 distanceToEdge;
+    distanceToEdge.x = speed.x > 1e-6 ? (1.0 - frac(local.x)) / speed.x : (speed.x < -1e-6 ? frac(local.x) / (-speed.x) : 1.0e9);
+    distanceToEdge.y = speed.y > 1e-6 ? (1.0 - frac(local.y)) / speed.y : (speed.y < -1e-6 ? frac(local.y) / (-speed.y) : 1.0e9);
+    distanceToEdge.z = speed.z > 1e-6 ? (1.0 - frac(local.z)) / speed.z : (speed.z < -1e-6 ? frac(local.z) / (-speed.z) : 1.0e9);
+    return min(distanceToEdge.x, min(distanceToEdge.y, distanceToEdge.z));
 }
 
 
@@ -788,6 +840,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     float t = 0.0;
     float prevT = 0.0;
     float debugMaxDensity = 0.0;
+    // Кэш занятости: каскад, блок и его признак пустоты.
+    int occupancyCascade = -1;
+    int3 occupancyBlockIndex = int3(-1000000, -1000000, -1000000);
+    bool occupancyBlockEmpty = false;
 
     for (int iteration = 0; iteration < maxIterations && t < rayMarchDistanceKm; iteration++)
     {
@@ -820,6 +876,38 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             stepSizeKm = isEmptySpace
                 ? max(stepSizeKm, 2.0 * voxelKm)
                 : max(min(stepSizeKm, 0.025 + 0.008 * distanceFromCameraKm), voxelKm);
+        }
+
+        // Пустой блок проходят одним шагом до его края: в ясном небе луч
+        // у горизонта идёт сотни шагов, и цена растёт кратно. Занятость
+        // читают один раз при входе в блок: выборка в каждом пустом шаге
+        // стоила дороже самой плотности.
+        if (farBelt && isEmptySpace && PassSrg::m_debugMode == 0u)
+        {
+            const int cascade = VolumeCascadeForDistance(distanceFromCameraKm);
+            // В полосе смешения у края каскада плотность берут из двух
+            // каскадов, поэтому блок не пропускают.
+            const float reachKm = VolumeFirstBandKm * exp2(float(cascade + 1));
+            const float3 blockPosKm = interInfo.m_rayMarchStartPosKm + rayDirection * t;
+            const float4 window = PassSrg::m_cascadeWindow[cascade];
+            const float4 layout = PassSrg::m_cascadeLayout[cascade];
+            const float heightKm = length(blockPosKm) - PassSrg::m_planetRadiusKm;
+            const int3 blockIndex = int3(floor(float3(
+                (blockPosKm.xy - PassSrg::m_windOffsetKm.xy) / window.z / VolumeBlockCells,
+                (heightKm - layout.z) / layout.w / VolumeBlockCells)));
+            if (cascade != occupancyCascade || any(blockIndex != occupancyBlockIndex))
+            {
+                occupancyCascade = cascade;
+                occupancyBlockIndex = blockIndex;
+                occupancyBlockEmpty = SampleVolumeOccupancy(cascade, blockPosKm) < VolumeEmptyBlockDensity;
+            }
+            if (occupancyBlockEmpty && distanceFromCameraKm < 0.8 * reachKm)
+            {
+                const float voxelKm = VolumeVoxelKm(cascade);
+                t += clamp(VolumeBlockExitDistance(cascade, blockPosKm, rayDirection), 2.0 * voxelKm, 8.0 * voxelKm);
+                prevT = t;
+                continue;
+            }
         }
 
         // Отсчёт берут внутри сегмента шага со сдвигом от шума.

@@ -86,11 +86,13 @@ namespace VolumetricClouds
             const uint32_t slices = MaxSlices[index];
             Cascade& cascade = m_cascades[index];
 
-            // Клетка камеры в системе воздуха задаёт центр окна.
+            // Клетка камеры в системе воздуха задаёт центр окна. Окно
+            // кратно блоку: все потоки группы лежат в одном блоке.
             const AZ::Vector3 airCameraKm = cameraPositionKm - m_windOffsetKm;
             const int32_t halfGrid = static_cast<int32_t>(GridSize / 2);
-            const int32_t windowMinX = FloorToInt(airCameraKm.GetX() / voxelKm) - halfGrid;
-            const int32_t windowMinY = FloorToInt(airCameraKm.GetY() / voxelKm) - halfGrid;
+            const int32_t blockCells = static_cast<int32_t>(BlockCells);
+            const int32_t windowMinX = blockCells * FloorToInt(airCameraKm.GetX() / voxelKm / blockCells) - halfGrid;
+            const int32_t windowMinY = blockCells * FloorToInt(airCameraKm.GetY() / voxelKm / blockCells) - halfGrid;
             const int32_t shiftX = windowMinX - cascade.m_windowMinX;
             const int32_t shiftY = windowMinY - cascade.m_windowMinY;
             // Скачок камеры больше половины окна: старые клетки лежат вне
@@ -108,11 +110,12 @@ namespace VolumetricClouds
             AZ::Vector4 rectB = AZ::Vector4::CreateZero();
             if (cascade.m_rebuildRow < gridSize)
             {
-                // Полная перестройка полосами сверху вниз. Бюджет делят
-                // каскады по порядку: первый каскад самый дорогой.
+                // Полная перестройка полосами сверху вниз. Полоса кратна
+                // блоку. Бюджет делят каскады по порядку: первый каскад
+                // самый дорогой.
                 const uint32_t voxelsPerRow = GridSize * slices;
-                const uint32_t budgetRows = voxelsLeft / voxelsPerRow;
-                const uint32_t rows = AZStd::max(1u, AZStd::min(
+                const uint32_t budgetRows = (voxelsLeft / voxelsPerRow / BlockCells) * BlockCells;
+                const uint32_t rows = AZStd::max(BlockCells, AZStd::min(
                     static_cast<uint32_t>(gridSize - cascade.m_rebuildRow), budgetRows));
                 rectA = AZ::Vector4(0.0f, static_cast<float>(cascade.m_rebuildRow),
                     static_cast<float>(GridSize), static_cast<float>(rows));

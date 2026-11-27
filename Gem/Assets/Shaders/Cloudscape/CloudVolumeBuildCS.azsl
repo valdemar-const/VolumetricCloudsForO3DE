@@ -14,11 +14,17 @@
 // числом слоёв по высоте. Каждый кадр проход пересчитывает только
 // заданные клетки окна: входящие столбцы и полосы полной перестройки.
 // Среднее считают по отсчётам полной плотности внутри вокселя.
+//
+// Группа 8x8x8 потоков считает блок вокселей и пишет его максимум в
+// грубую сетку занятости. Марш пропускает пустые блоки целиком.
 
 partial ShaderResourceGroup PassSrg
 {
     // R - средняя плотность в вокселе.
     RWTexture3D<float> m_densityVolume;
+
+    // R - максимальная плотность блока 8x8x8 вокселей, сетка 64x64x15.
+    RWTexture3D<float> m_occupancyVolume;
 
     // Каскад i: x, y - номер клетки левого нижнего угла окна в системе
     // воздуха, z - воксель, км.
@@ -33,42 +39,55 @@ partial ShaderResourceGroup PassSrg
     float4 m_cascadeRectA[4];
     float4 m_cascadeRectB[4];
 
-    // Начало диспатча в клетках окна.
-    float2 m_dispatchOrigin;
+    // Номер блока левого нижнего угла диспатча, в блоках окна.
+    float2 m_blockOrigin;
 
     // Отладочный режим: 0 - плотность, 1 - константа, 2 - покрытие слоя,
     // 3 - влияние карты погоды, 4 - масштаб шума, 5 - шум формы, 6 - доля
-    // высоты, 7 - покрытие карты погоды.
+    // высоты, 7 - покрытие карты погоды, 8 - нуль.
     uint m_debugMode;
 }
 
 static const int VolumeGridSize = 512;
+// Сторона блока в клетках; сетка занятости - 64 блока на сторону.
+static const int VolumeBlockCells = 8;
+static const int VolumeCoarseGridSize = VolumeGridSize / VolumeBlockCells;
 static const int VolumeCascadeCount = 4;
 // Отсчётов плотности на ось вокселя, всего 2 * 2 * 2 = 8.
 static const int VolumeSupersamplesPerAxis = 2;
 
-bool InsideRect(float4 rect, uint2 cell)
+groupshared uint gsBlockMax;
+
+// Блок задевает обновляемую область, если пересекает один из прямоугольников.
+bool BlockIsDirty(float4 rectA, float4 rectB, uint2 block)
 {
-    return rect.z > 0.0 && rect.w > 0.0
-        && cell.x >= rect.x && cell.y >= rect.y
-        && cell.x < rect.x + rect.z && cell.y < rect.y + rect.w;
+    const float2 blockMin = float2(block) * float(VolumeBlockCells);
+    const float2 blockMax = blockMin + float(VolumeBlockCells);
+    const bool hitsA = rectA.z > 0.0 && rectA.w > 0.0
+        && rectA.x < blockMax.x && rectA.x + rectA.z > blockMin.x
+        && rectA.y < blockMax.y && rectA.y + rectA.w > blockMin.y;
+    const bool hitsB = rectB.z > 0.0 && rectB.w > 0.0
+        && rectB.x < blockMax.x && rectB.x + rectB.z > blockMin.x
+        && rectB.y < blockMax.y && rectB.y + rectB.w > blockMin.y;
+    return hitsA || hitsB;
 }
 
-[numthreads(8, 8, 1)]
-void MainCS(uint3 thread_id: SV_DispatchThreadID)
+[numthreads(8, 8, 8)]
+void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
 {
-    // Слой общей текстуры задаёт каскад и слой внутри каскада.
-    const int slice = int(thread_id.z);
+    // Группа по оси Z задаёт каскад и первый слой блока внутри каскада.
+    const int blockLayer = int(group_id.z);
     int cascade = -1;
-    int cascadeSlice = 0;
+    int cascadeBlockSlice = 0;
     [unroll]
     for (int i = 0; i < VolumeCascadeCount; i++)
     {
         const int offset = int(PassSrg::m_cascadeLayout[i].x);
-        if (slice >= offset && slice < offset + int(PassSrg::m_cascadeLayout[i].y))
+        if (blockLayer * VolumeBlockCells >= offset
+            && blockLayer * VolumeBlockCells < offset + int(PassSrg::m_cascadeLayout[i].y))
         {
             cascade = i;
-            cascadeSlice = slice - offset;
+            cascadeBlockSlice = blockLayer * VolumeBlockCells - offset;
         }
     }
     if (cascade < 0)
@@ -76,9 +95,8 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
         return;
     }
 
-    const uint2 windowCell = uint2(PassSrg::m_dispatchOrigin) + uint2(thread_id.xy);
-    if (!InsideRect(PassSrg::m_cascadeRectA[cascade], windowCell)
-        && !InsideRect(PassSrg::m_cascadeRectB[cascade], windowCell))
+    const int2 block = int2(PassSrg::m_blockOrigin) + int2(group_id.xy);
+    if (!BlockIsDirty(PassSrg::m_cascadeRectA[cascade], PassSrg::m_cascadeRectB[cascade], block))
     {
         return;
     }
@@ -86,12 +104,15 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     // Тексель - номер клетки по модулю размера сетки: окно идёт по
     // замкнутой текстуре, и столбец, ушедший назад, перезаписывают
     // входящим спереди без копирования.
-    const int2 cell = int2(PassSrg::m_cascadeWindow[cascade].xy) + int2(windowCell);
+    const int2 window = int2(PassSrg::m_cascadeWindow[cascade].xy);
+    const int2 cell = window + int2(block) * VolumeBlockCells + int2(thread_id.xy);
     const int texelX = ((cell.x % VolumeGridSize) + VolumeGridSize) % VolumeGridSize;
     const int texelY = ((cell.y % VolumeGridSize) + VolumeGridSize) % VolumeGridSize;
 
     const float voxelKm = PassSrg::m_cascadeWindow[cascade].z;
     const float4 layout = PassSrg::m_cascadeLayout[cascade];
+    const int sliceOffset = int(layout.x);
+    const int cascadeSlice = cascadeBlockSlice + int(thread_id.z);
 
     // Плотность вокселя - среднее отсчётов полной плотности внутри него.
     // Усредняют после порога покрытия: порог по размытому шуму даёт
@@ -165,5 +186,26 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
         const float3 weatherPosKm = PassSrg::ApplyWindEffect(centerWorldPosKm, centerHeightFraction);
         value = PassSrg::GetWeatherData(weatherPosKm).r;
     }
-    PassSrg::m_densityVolume[int3(texelX, texelY, slice)] = value;
+    else if (PassSrg::m_debugMode == 8u)
+    {
+        value = 0.0;
+    }
+    PassSrg::m_densityVolume[int3(texelX, texelY, sliceOffset + cascadeSlice)] = value;
+
+    // Максимум блока: неотрицательные float сравниваются как целые.
+    if (all(thread_id == uint3(0, 0, 0)))
+    {
+        gsBlockMax = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    InterlockedMax(gsBlockMax, asuint(value));
+    GroupMemoryBarrierWithGroupSync();
+    if (all(thread_id == uint3(0, 0, 0)))
+    {
+        // Окно кратно блоку, поэтому номер блока равен сумме окна и группы.
+        const int2 worldBlock = window / VolumeBlockCells + int2(block);
+        const int occupancyX = ((worldBlock.x % VolumeCoarseGridSize) + VolumeCoarseGridSize) % VolumeCoarseGridSize;
+        const int occupancyY = ((worldBlock.y % VolumeCoarseGridSize) + VolumeCoarseGridSize) % VolumeCoarseGridSize;
+        PassSrg::m_occupancyVolume[int3(occupancyX, occupancyY, blockLayer)] = asfloat(gsBlockMax);
+    }
 }

@@ -60,6 +60,11 @@ namespace VolumetricClouds
         static constexpr uint32_t CascadeCount = 4;
         static constexpr uint32_t GridSize = 512;
         static constexpr uint32_t TotalSlices = 120;
+        // Сторона блока в клетках. Группа потоков сборки считает один блок
+        // и пишет его максимум в сетку занятости; окно кратно блоку.
+        static constexpr uint32_t BlockCells = 8;
+        static constexpr uint32_t CoarseGridSize = GridSize / BlockCells;
+        static constexpr uint32_t CoarseSliceCount = 15;
         // Нижняя граница полосы первого каскада, км. Полоса каскада i
         // кончается на FirstBandKm * 2^(i+1) - это половина ширины окна.
         static constexpr float FirstBandKm = 10.0f;

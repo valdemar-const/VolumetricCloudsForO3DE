@@ -21,6 +21,13 @@
                     "Pass": "CloudVolumeBuildPass",
                     "Attachment": "Output"
                 }
+            },
+            {
+                "LocalSlot": "OccupancyVolume",
+                "AttachmentRef": {
+                    "Pass": "CloudVolumeBuildPass",
+                    "Attachment": "Occupancy"
+                }
             }
         ]
     }

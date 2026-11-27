@@ -81,6 +81,7 @@ namespace VolumetricClouds
         AZ::Data::Instance<AZ::RPI::AttachmentImage> GetSkyVolumeLUT() { return m_skyVolumeLUT; }
         AZ::Data::Instance<AZ::RPI::AttachmentImage> GetSkyVolumeFallback() { return m_skyVolumeFallback; }
         AZ::Data::Instance<AZ::RPI::AttachmentImage> GetDensityVolume() { return m_densityVolume; }
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> GetOccupancyVolume() { return m_occupancyVolume; }
 
         //! Находит объём дымки гема SkyAtmosphere и перестраивает растровый
         //! проход, если объём появился, исчез или сменился.
@@ -119,6 +120,8 @@ namespace VolumetricClouds
         // Воксельный объём плотности: четыре каскада в одной текстуре
         // 512 x 512 x 120, R16F.
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_densityVolume;
+        // Максимум плотности блока 8x8x8 вокселей, сетка 64 x 64 x 15.
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_occupancyVolume;
         CloudVolumeState m_volumeState;
         CloudVolumeFrame m_volumeFrame;
         AZStd::chrono::steady_clock::time_point m_lastVolumeUpdateTime = AZStd::chrono::steady_clock::now();
@@ -161,6 +164,10 @@ namespace VolumetricClouds
 
         // Мировой сдвиг уровня из прошлого кадра репроекции, км.
         AZ::Vector3 m_prevWorldOriginOffsetKm = AZ::Vector3::CreateZero();
+
+        // Максимумы времени GPU между печатями замера, мс.
+        double m_maxVolumeMs = 0.0;
+        double m_maxMarchMs = 0.0;
 
         ////////////////////////////////////////////////////
 

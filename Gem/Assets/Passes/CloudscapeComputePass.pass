@@ -25,6 +25,12 @@
                     "ShaderInputName": "m_densityVolume",
                     "ScopeAttachmentUsage": "Shader"
                 },
+                {
+                    "Name": "OccupancyVolume",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_occupancyVolume",
+                    "ScopeAttachmentUsage": "Shader"
+                },
                 //Outputs
                 // We start with "NoBind" for all these attachments because the attachments
                 // are actually defined at runtime and owned by the CloudscapeFeatureProcessor.

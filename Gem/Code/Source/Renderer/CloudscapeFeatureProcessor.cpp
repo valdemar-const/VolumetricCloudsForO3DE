@@ -6,6 +6,7 @@
 */
 
 #include <AzCore/Console/IConsole.h>
+#include <AzCore/std/algorithm.h>
 #include <AzCore/Name/NameDictionary.h>
 
 #include <Atom/RHI/DrawPacketBuilder.h>
@@ -36,9 +37,10 @@ namespace VolumetricClouds
 {
     AZ_CVAR(bool, r_cloudscapeGpuTiming, false, nullptr, AZ::ConsoleFunctorFlags::Null,
         "Log GPU time of the cloudscape passes every 120 frames.");
-    // Бюджет полной перестройки объёма на кадр, вокселей. Первый каскад
-    // целиком - 16.8 млн вокселей.
-    AZ_CVAR(uint32_t, r_cloudscapeVolumeVoxelsPerFrame, 1500000, nullptr, AZ::ConsoleFunctorFlags::Null,
+    // Бюджет полной перестройки объёма на кадр, вокселей. Отсчёт плотности
+    // стоит около 2 нс: 0.4 млн вокселей по восемь отсчётов - около 6 мс.
+    // Первый каскад целиком - 16.8 млн вокселей.
+    AZ_CVAR(uint32_t, r_cloudscapeVolumeVoxelsPerFrame, 400000, nullptr, AZ::ConsoleFunctorFlags::Null,
         "Max voxels rebuilt per frame when the cloud density volume changes.");
     AZ_CVAR(bool, r_cloudscapeVolumeDebug, false, nullptr, AZ::ConsoleFunctorFlags::Null,
         "Log the cloud density volume windows every 120 frames.");
@@ -86,6 +88,7 @@ namespace VolumetricClouds
         m_cloudscapeRenderPass = nullptr;
         m_cloudscapeReprojectionPass = nullptr;
         m_densityVolume = nullptr;
+        m_occupancyVolume = nullptr;
     }
 
     void CloudscapeFeatureProcessor::Simulate(const SimulatePacket&)
@@ -141,15 +144,26 @@ namespace VolumetricClouds
                 pass->SetTimestampQueryEnabled(r_cloudscapeGpuTiming);
             }
         }
-        if (!r_cloudscapeGpuTiming || (m_frameCounter % 120) != 0)
+        if (!r_cloudscapeGpuTiming)
         {
             return;
         }
         auto toMs = [](AZ::RPI::Pass* pass) { return pass ? pass->GetLatestTimestampResult().GetDurationInNanoseconds() * 1.0e-6 : 0.0; };
+        // Перестройка объёма длится десятки кадров и не попадает в печать
+        // раз в 120 кадров: накапливают максимум между печатями.
+        m_maxVolumeMs = AZStd::max(m_maxVolumeMs, toMs(m_cloudVolumeBuildPass));
+        m_maxMarchMs = AZStd::max(m_maxMarchMs, toMs(m_cloudscapeComputePass));
+        if ((m_frameCounter % 120) != 0)
+        {
+            return;
+        }
         // AZ_Printf пишет в Game.log лаунчера; AZ_Info новый логгер в лаунчере
         // отфильтровывает, и замеры терялись.
-        AZ_Printf("Cloudscape", "GPU ms: volume %.3f, march %.3f, reprojection %.3f, raster %.3f\n",
-            toMs(m_cloudVolumeBuildPass), toMs(m_cloudscapeComputePass), toMs(m_cloudscapeReprojectionPass), toMs(m_cloudscapeRenderPass));
+        AZ_Printf("Cloudscape", "GPU ms: volume %.3f (max %.3f), march %.3f (max %.3f), reprojection %.3f, raster %.3f\n",
+            toMs(m_cloudVolumeBuildPass), m_maxVolumeMs, toMs(m_cloudscapeComputePass), m_maxMarchMs,
+            toMs(m_cloudscapeReprojectionPass), toMs(m_cloudscapeRenderPass));
+        m_maxVolumeMs = 0.0;
+        m_maxMarchMs = 0.0;
     }
 
     void CloudscapeFeatureProcessor::AddRenderPasses([[maybe_unused]] AZ::RPI::RenderPipeline* renderPipeline)
@@ -347,6 +361,13 @@ namespace VolumetricClouds
             descriptor, AZ::Name(AZStd::string::format("CloudscapeDensityVolume_%p", static_cast<void*>(this))), &clearValue, nullptr);
         AZ_Assert(!!m_densityVolume, "Failed to create the cloudscape density volume");
         m_hasVolumeDensityData = false;
+
+        AZ::RHI::ImageDescriptor occupancyDescriptor = AZ::RHI::ImageDescriptor::Create3D(
+            AZ::RHI::ImageBindFlags::ShaderReadWrite, CloudVolumeState::CoarseGridSize, CloudVolumeState::CoarseGridSize,
+            CloudVolumeState::CoarseSliceCount, AZ::RHI::Format::R16_FLOAT);
+        m_occupancyVolume = AZ::RPI::AttachmentImage::Create(*AZ::RPI::ImageSystemInterface::Get()->GetSystemAttachmentPool(),
+            occupancyDescriptor, AZ::Name(AZStd::string::format("CloudscapeOccupancyVolume_%p", static_cast<void*>(this))), &clearValue, nullptr);
+        AZ_Assert(!!m_occupancyVolume, "Failed to create the cloudscape occupancy volume");
     }
 
     void CloudscapeFeatureProcessor::UpdateCloudVolume()

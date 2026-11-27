@@ -44,26 +44,32 @@ namespace VolumetricClouds
     {
         AZ::RPI::Scene* scene = m_pipeline->GetScene();
         auto* cloudscapeFeatureProcessor = scene ? scene->GetFeatureProcessor<CloudscapeFeatureProcessor>() : nullptr;
-        const AZ::Data::Instance<AZ::RPI::AttachmentImage>& volume =
+        const AZ::Data::Instance<AZ::RPI::AttachmentImage> volume =
             cloudscapeFeatureProcessor ? cloudscapeFeatureProcessor->GetDensityVolume() : nullptr;
-        if (!volume)
+        if (!volume || !cloudscapeFeatureProcessor->GetOccupancyVolume())
         {
             return;
         }
 
-        // В шаблоне прохода слот без привязки: вложение создаёт и
+        // В шаблоне прохода слоты без привязки: вложения создаёт и
         // передаёт CloudscapeFeatureProcessor во время работы.
-        auto binding = FindAttachmentBinding(AZ::Name("Output"));
-        if (!binding)
+        const auto bindVolume = [&](const char* slotName, const char* shaderInputName,
+                                    const AZ::Data::Instance<AZ::RPI::AttachmentImage>& image)
         {
-            AZ_Error("CloudVolumeBuildPass", false, "Failed to find attachment binding for slot Output");
-            return;
-        }
-        binding->m_shaderInputName = AZ::Name("m_densityVolume");
-        const AZ::RHI::ImageDescriptor& descriptor = volume->GetDescriptor();
-        binding->m_unifiedScopeDesc.SetAsImage(AZ::RHI::ImageViewDescriptor::Create3D(
-            descriptor.m_format, 0, 0, 0, static_cast<uint16_t>(descriptor.m_size.m_depth - 1)));
-        AttachImageToSlot(AZ::Name("Output"), volume);
+            auto slotBinding = FindAttachmentBinding(AZ::Name(slotName));
+            AZ_Error("CloudVolumeBuildPass", !!slotBinding, "Failed to find attachment binding for slot %s", slotName);
+            if (!slotBinding || !image)
+            {
+                return;
+            }
+            slotBinding->m_shaderInputName = AZ::Name(shaderInputName);
+            const AZ::RHI::ImageDescriptor& imageDescriptor = image->GetDescriptor();
+            slotBinding->m_unifiedScopeDesc.SetAsImage(AZ::RHI::ImageViewDescriptor::Create3D(
+                imageDescriptor.m_format, 0, 0, 0, static_cast<uint16_t>(imageDescriptor.m_size.m_depth - 1)));
+            AttachImageToSlot(AZ::Name(slotName), image);
+        };
+        bindVolume("Output", "m_densityVolume", volume);
+        bindVolume("Occupancy", "m_occupancyVolume", cloudscapeFeatureProcessor->GetOccupancyVolume());
     }
 
     void CloudVolumeBuildPass::CompileResources(const AZ::RHI::FrameGraphCompileContext& context)
@@ -95,18 +101,22 @@ namespace VolumetricClouds
                 m_shaderResourceGroup->SetConstant(cascadeIndex, value, cascade);
             }
         }
-        AZ::RHI::ShaderInputNameIndex dispatchOriginIndex("m_dispatchOrigin");
-        m_shaderResourceGroup->SetConstant(dispatchOriginIndex, AZ::Vector2(
-            static_cast<float>(m_frame.m_dispatchX0), static_cast<float>(m_frame.m_dispatchY0)));
         AZ::RHI::ShaderInputNameIndex debugModeIndex("m_debugMode");
         m_shaderResourceGroup->SetConstant(debugModeIndex, static_cast<uint32_t>(r_cloudscapeVolumeBuildDebug));
 
-        // Без работы запускают одну пустую группу: проход нельзя выключать
-        // на кадр, иначе конвейер перестраивается.
-        const uint32_t width = AZStd::max(m_frame.m_dispatchWidth, 8u);
-        const uint32_t height = AZStd::max(m_frame.m_dispatchHeight, 8u);
-        const uint32_t depth = m_frame.m_dispatchWidth == 0 ? 1 : CloudVolumeState::TotalSlices;
-        SetTargetThreadCounts(width, height, depth);
+        // Диспатч покрывает только прямоугольник обновляемых блоков. Полная
+        // сетка - 31 млн потоков - стоит мс даже без работы.
+        const uint32_t blockCells = CloudVolumeState::BlockCells;
+        const uint32_t x0 = m_frame.m_dispatchX0 / blockCells;
+        const uint32_t y0 = m_frame.m_dispatchY0 / blockCells;
+        const uint32_t blockWidth = m_frame.m_dispatchWidth == 0 ? 1u
+            : (m_frame.m_dispatchX0 + m_frame.m_dispatchWidth + blockCells - 1) / blockCells - x0;
+        const uint32_t blockHeight = m_frame.m_dispatchHeight == 0 ? 1u
+            : (m_frame.m_dispatchY0 + m_frame.m_dispatchHeight + blockCells - 1) / blockCells - y0;
+        const uint32_t blockLayers = m_frame.m_dispatchWidth == 0 ? 1u : CloudVolumeState::CoarseSliceCount;
+        AZ::RHI::ShaderInputNameIndex blockOriginIndex("m_blockOrigin");
+        m_shaderResourceGroup->SetConstant(blockOriginIndex, AZ::Vector2(static_cast<float>(x0), static_cast<float>(y0)));
+        SetTargetThreadCounts(blockWidth * blockCells, blockHeight * blockCells, blockLayers * blockCells);
 
         AZ::RPI::ComputePass::CompileResources(context);
     }
