@@ -94,13 +94,32 @@ namespace VolumetricClouds
         }
 
     private:
+        // Вошедшая полоса окна: вошедшие клетки по короткой оси (диапазон
+        // в абсолютных клетках [m_min, m_max)) и число рядов блоков по
+        // длинной оси, которые уже пересчитали.
+        struct PendingStrip
+        {
+            bool m_active = false;
+            int32_t m_min = 0;
+            int32_t m_max = 0;
+            uint32_t m_progress = 0;
+        };
+
         struct Cascade
         {
             int32_t m_windowMinX = 0;
             int32_t m_windowMinY = 0;
             // Первая строка окна, которую ещё не перестроили.
             int32_t m_rebuildRow = 0;
+            // m_fromX - полоса, вошедшая по оси X (тянется по Y).
+            PendingStrip m_fromX;
+            PendingStrip m_fromY;
         };
+
+        // Записывает в прямоугольник следующую порцию полосы: ряды блоков
+        // по длинной оси от m_progress. Возвращает число блоков полосы.
+        uint32_t TakePendingStrip(PendingStrip& strip, int32_t windowMin, AZ::Vector4& outRect,
+            bool alongX, uint32_t maxBlockRows);
 
         AZStd::array<Cascade, CascadeCount> m_cascades;
         AZ::Vector3 m_windOffsetKm = AZ::Vector3::CreateZero();
