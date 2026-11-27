@@ -12,6 +12,7 @@
 #include <AzCore/Math/Color.h>
 
 #include <Atom/RPI.Reflect/Image/Image.h>
+#include <Atom/RPI.Public/Shader/ShaderResourceGroup.h>
 
 #include <Renderer/CloudMaterialProperties.h>
 #include <Renderer/CloudLayers.h>
@@ -141,5 +142,11 @@ namespace VolumetricClouds
 
         AZ::Data::Instance<AZ::RPI::Image> m_highFrequencyNoiseTexture; // DO NOT REFLECT (comes from an entity)
     };
+
+    // Записывает в SRG константы и текстуры плотности облаков - те, что
+    // читает SampleCloudDensity из CloudscapeDensity.azsli. Функцию
+    // вызывают проходы марша и сборки объёма, поэтому оба считают
+    // плотность одними данными.
+    void SetCloudDensitySrgConstants(AZ::RPI::ShaderResourceGroup& srg, const CloudscapeShaderConstantData& data);
 
 } // namespace VolumetricClouds

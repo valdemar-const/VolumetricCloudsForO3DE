@@ -16,7 +16,10 @@
 #include <Atom/RPI.Public/FeatureProcessor.h>
 #include <Atom/RPI.Public/Pass/ComputePass.h>
 
+#include <AzCore/std/chrono/chrono.h>
+
 #include <Renderer/CloudTexturePresentationData.h>
+#include <Renderer/CloudVolumeState.h>
 #include <Renderer/Passes/CloudTextureComputeData.h>
 #include <Renderer/CloudscapeShaderConstantData.h>
 
@@ -43,16 +46,30 @@ namespace VolumetricClouds
 
         friend class CloudscapeComputePass;
         friend class CloudscapeRasterPass;
+        friend class CloudVolumeBuildPass;
         //friend class DepthBufferCopyPass;
 
         static constexpr char LogName[] = "CloudscapeFeatureProcessor";
 
         void ActivateInternal();
 
+        //! Создаёт общую 3D-текстуру плотности четырёх каскадов.
+        void CreateDensityVolume();
+
+        //! Находит окна каскадов на кадр и передаёт их проходам сборки и
+        //! марша. Окна следуют за камерой, сдвиг ветра копится по времени.
+        void UpdateCloudVolume();
+
         //! Пересоздаёт выходные текстуры при изменении размера вьюпорта
         //! и ставит проходы облаков в очередь на перестройку.
         void ResizeOutputAttachmentsIfNeeded();
         void CreateOutputAttachments();
+
+        // Параметры плотности, по которым собран объём. Изменение любого
+        // поля запускает полную перестройку.
+        static bool IsDensityDataEqual(const CloudscapeShaderConstantData& a, const CloudscapeShaderConstantData& b);
+        CloudscapeShaderConstantData m_volumeDensityData;
+        bool m_hasVolumeDensityData = false;
 
         AZ::Data::Instance<AZ::RPI::AttachmentImage> CreateCloudscapeOutputAttachment(const AZ::Name& attachmentName
             , const AzFramework::WindowSize attachmentSize, AZ::RHI::Format format) const;
@@ -63,6 +80,7 @@ namespace VolumetricClouds
         AZ::Data::Instance<AZ::RPI::AttachmentImage> GetTraceImageAttachment() { return m_cloudTrace; }
         AZ::Data::Instance<AZ::RPI::AttachmentImage> GetSkyVolumeLUT() { return m_skyVolumeLUT; }
         AZ::Data::Instance<AZ::RPI::AttachmentImage> GetSkyVolumeFallback() { return m_skyVolumeFallback; }
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> GetDensityVolume() { return m_densityVolume; }
 
         //! Находит объём дымки гема SkyAtmosphere и перестраивает растровый
         //! проход, если объём появился, исчез или сменился.
@@ -98,6 +116,13 @@ namespace VolumetricClouds
         // Сэмплы марша: один на блок 2x2 пикселей.
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_cloudTrace;
 
+        // Воксельный объём плотности: четыре каскада в одной текстуре
+        // 512 x 512 x 120, R16F.
+        AZ::Data::Instance<AZ::RPI::AttachmentImage> m_densityVolume;
+        CloudVolumeState m_volumeState;
+        CloudVolumeFrame m_volumeFrame;
+        AZStd::chrono::steady_clock::time_point m_lastVolumeUpdateTime = AZStd::chrono::steady_clock::now();
+
         // Объём 32^3 гема SkyAtmosphere: дымка и пропускание по глубине кадра.
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyVolumeLUT;
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_skyVolumeFallback;
@@ -121,6 +146,7 @@ namespace VolumetricClouds
         uint32_t m_frameCounter = 0;
 
         // The passes managed by this feature processor.
+        CloudVolumeBuildPass* m_cloudVolumeBuildPass = nullptr;
         CloudscapeComputePass* m_cloudscapeComputePass = nullptr;
         AZ::RPI::ComputePass* m_cloudscapeReprojectionPass = nullptr;
         CloudscapeRasterPass* m_cloudscapeRenderPass = nullptr;

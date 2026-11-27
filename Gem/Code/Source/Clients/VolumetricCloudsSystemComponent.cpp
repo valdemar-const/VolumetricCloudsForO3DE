@@ -14,6 +14,7 @@
 #include <Renderer/Passes/CloudTextureComputePass.h>
 #include <Renderer/Passes/CloudscapeComputePass.h>
 #include <Renderer/Passes/CloudscapeRasterPass.h>
+#include <Renderer/Passes/CloudVolumeBuildPass.h>
 #include <Renderer/CloudTexturesComputeFeatureProcessor.h>
 #include <Renderer/CloudTexturesDebugViewerFeatureProcessor.h>
 #include <Renderer/CloudscapeFeatureProcessor.h>
@@ -82,6 +83,7 @@ namespace VolumetricClouds
         passSystem->AddPassCreator(AZ::Name("CloudTextureComputePass"), &CloudTextureComputePass::Create);
         passSystem->AddPassCreator(AZ::Name("CloudscapeComputePass"), &CloudscapeComputePass::Create);
         passSystem->AddPassCreator(AZ::Name("CloudscapeRasterPass"), &CloudscapeRasterPass::Create);
+        passSystem->AddPassCreator(AZ::Name("CloudVolumeBuildPass"), &CloudVolumeBuildPass::Create);
 
         // Setup handler for load pass templates mappings
         m_loadTemplatesHandler = AZ::RPI::PassSystemInterface::OnReadyLoadTemplatesEvent::Handler([this]() { this->LoadPassTemplateMappings(); });

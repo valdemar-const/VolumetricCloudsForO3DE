@@ -12,7 +12,10 @@
 #include <AzCore/std/limits.h>
 #include <initializer_list>
 
+#include <Atom/RPI.Public/Image/ImageSystemInterface.h>
+
 #include <VolumetricClouds/VolumetricCloudsTypeIds.h>
+#include <Renderer/CloudVolumeState.h>
 #include "CloudscapeShaderConstantData.h"
 
 namespace VolumetricClouds
@@ -67,6 +70,98 @@ namespace VolumetricClouds
         }
         baseKm = minKm;
         thicknessKm = maxKm - minKm;
+    }
+
+    void SetCloudDensitySrgConstants(AZ::RPI::ShaderResourceGroup& srg, const CloudscapeShaderConstantData& data)
+    {
+        // SetConstant принимает индекс по неконстантной ссылке, поэтому
+        // каждый индекс объявляют именованной переменной.
+        const auto setFloat = [&srg](const char* name, float value)
+        {
+            AZ::RHI::ShaderInputNameIndex index(name);
+            srg.SetConstant(index, value);
+        };
+        const auto setUint = [&srg](const char* name, uint32_t value)
+        {
+            AZ::RHI::ShaderInputNameIndex index(name);
+            srg.SetConstant(index, value);
+        };
+        const auto setVector3 = [&srg](const char* name, const AZ::Vector3& value)
+        {
+            AZ::RHI::ShaderInputNameIndex index(name);
+            srg.SetConstant(index, value);
+        };
+        const auto setVector4 = [&srg](const char* name, const AZ::Vector4& value)
+        {
+            AZ::RHI::ShaderInputNameIndex index(name);
+            srg.SetConstant(index, value);
+        };
+        const auto setImage = [&srg](const char* name, const AZ::Data::Instance<AZ::RPI::Image>& image)
+        {
+            AZ::RHI::ShaderInputNameIndex index(name);
+            srg.SetImage(index, image);
+        };
+
+        setFloat("m_uvwScale", data.m_uvwScale);
+        setUint("m_maxMipLevels", data.m_clampedMipLevels);
+        setFloat("m_planetRadiusKm", data.m_planetRadiusKm);
+
+        float slabBaseKm = 0.0f;
+        float slabThicknessKm = 1.0f;
+        data.GetEffectiveSlab(slabBaseKm, slabThicknessKm);
+        slabThicknessKm = AZStd::max(slabThicknessKm, 0.05f);
+        setFloat("m_cloudSlabDistanceAboveSeaLevelKm", slabBaseKm);
+        setFloat("m_cloudSlabThicknessKm", slabThicknessKm);
+
+        setFloat("m_weatherMapSizeKm", data.m_weatherMapSizeKm);
+        // Без карты погоды шейдер получает белую системную текстуру и
+        // берёт покрытие из шума пятен.
+        const bool hasWeatherMap = static_cast<bool>(data.m_weatherMap);
+        setFloat("m_weatherMapInfluence", hasWeatherMap ? 1.0f : 0.0f);
+
+        setFloat("m_windSpeedKmPerSec", data.m_windSpeedKmPerSec);
+        setVector3("m_windDirection", NormalizeWindDirection(data.m_windDirection));
+        setVector3("m_worldOriginOffsetKm", data.m_worldOriginOffsetKm);
+        setFloat("m_cloudTopOffsetKm", data.m_cloudTopOffsetKm);
+        setFloat("m_cloudEdgeSharpness", data.m_cloudEdgeSharpness);
+        setFloat("m_overcastStartOktas", data.m_overcastStartOktas);
+        setFloat("m_overcastCurve", data.m_overcastCurve);
+        setFloat("m_overcastPatchContrast", data.m_overcastPatchContrast);
+        setFloat("m_overcastRelief", data.m_overcastRelief);
+
+        // Шейдер работает с долями толщины слоя облаков, а настройки слоя
+        // типа заданы в км.
+        const auto setCloudLayer = [&](const CloudLayerParams& layer, const char* layerName, const char* shapeName)
+        {
+            static constexpr float MaxBaseReliefKm = 0.5f;
+            const float cover = layer.IsActive() ? layer.m_cover : 0.0f;
+            const float reliefKm = layer.m_baseRelief * AZStd::min(MaxBaseReliefKm, 0.4f * layer.m_thicknessKm);
+            setVector4(layerName, AZ::Vector4(
+                (layer.m_baseKm - slabBaseKm) / slabThicknessKm,
+                layer.m_thicknessKm / slabThicknessKm,
+                cover,
+                layer.m_density));
+            setVector4(shapeName, AZ::Vector4(
+                layer.m_topVariation,
+                reliefKm / slabThicknessKm,
+                layer.m_baseRelief,
+                0.0f));
+        };
+        CloudLayerParams stratus;
+        CloudLayerParams stratocumulus;
+        CloudLayerParams cumulus;
+        CloudLayerParams altocumulus;
+        data.GetLayerParams(stratus, stratocumulus, cumulus, altocumulus);
+        setCloudLayer(stratus, "m_stratusLayer", "m_stratusShape");
+        setCloudLayer(stratocumulus, "m_stratocumulusLayer", "m_stratocumulusShape");
+        setCloudLayer(cumulus, "m_cumulusLayer", "m_cumulusShape");
+        setCloudLayer(altocumulus, "m_altocumulusLayer", "m_altocumulusShape");
+
+        setImage("m_lowFreqNoiseTexture", data.m_lowFrequencyNoiseTexture);
+        setImage("m_highFreqNoiseTexture", data.m_highFrequencyNoiseTexture);
+        setImage("m_weatherMap", hasWeatherMap
+            ? data.m_weatherMap
+            : AZ::RPI::ImageSystemInterface::Get()->GetSystemImage(AZ::RPI::SystemImage::White));
     }
 
     void CloudscapeShaderConstantData::Reflect(AZ::ReflectContext* context)

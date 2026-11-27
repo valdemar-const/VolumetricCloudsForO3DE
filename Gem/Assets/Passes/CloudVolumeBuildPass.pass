@@ -1,0 +1,28 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "PassAsset",
+    "ClassData": {
+        "PassTemplate": {
+            "Name": "CloudVolumeBuildPassTemplate",
+            "PassClass": "CloudVolumeBuildPass",
+            "Slots": [
+                // The attachment is created and bound at runtime by the
+                // CloudscapeFeatureProcessor.
+                {
+                    "Name": "Output",
+                    "SlotType": "InputOutput",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "NoBind"
+                }
+            ],
+            "PassData": {
+                "$type": "ComputePassData",
+                "ShaderAsset": {
+                    "FilePath": "Shaders/Cloudscape/CloudVolumeBuildCS.shader"
+                },
+                "BindViewSrg": false
+            }
+        }
+    }
+}

@@ -28,6 +28,7 @@
 
 #include <Renderer/Passes/CloudscapeComputePass.h>
 #include <Renderer/Passes/CloudscapeRasterPass.h>
+#include <Renderer/Passes/CloudVolumeBuildPass.h>
 // #include <Renderer/Passes/DepthBufferCopyPass.h>
 #include "CloudscapeFeatureProcessor.h"
 
@@ -35,6 +36,15 @@ namespace VolumetricClouds
 {
     AZ_CVAR(bool, r_cloudscapeGpuTiming, false, nullptr, AZ::ConsoleFunctorFlags::Null,
         "Log GPU time of the cloudscape passes every 120 frames.");
+    // Бюджет полной перестройки объёма на кадр, вокселей. Первый каскад
+    // целиком - 16.8 млн вокселей.
+    AZ_CVAR(uint32_t, r_cloudscapeVolumeVoxelsPerFrame, 1500000, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Max voxels rebuilt per frame when the cloud density volume changes.");
+    AZ_CVAR(bool, r_cloudscapeVolumeDebug, false, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Log the cloud density volume windows every 120 frames.");
+    // Значение 1 перестраивает объём целиком и сбрасывается обратно в 0.
+    AZ_CVAR(bool, r_cloudscapeVolumeRebuild, false, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Set to 1 to rebuild the whole cloud density volume.");
 
     void CloudscapeFeatureProcessor::Reflect(AZ::ReflectContext* context)
     {
@@ -62,16 +72,26 @@ namespace VolumetricClouds
             m_cloudscapeComputePass->QueueForRemoval();
             m_cloudscapeReprojectionPass->QueueForRemoval();
             m_cloudscapeRenderPass->QueueForRemoval();
+            if (m_cloudVolumeBuildPass)
+            {
+                m_cloudVolumeBuildPass->QueueForRemoval();
+            }
             //m_depthBufferCopyPass->QueueForRemoval();
         }
 
         DisableSceneNotification();
         m_viewportSize = { 0,0 };
+        m_cloudVolumeBuildPass = nullptr;
+        m_cloudscapeComputePass = nullptr;
+        m_cloudscapeRenderPass = nullptr;
+        m_cloudscapeReprojectionPass = nullptr;
+        m_densityVolume = nullptr;
     }
 
     void CloudscapeFeatureProcessor::Simulate(const SimulatePacket&)
     {
         ResizeOutputAttachmentsIfNeeded();
+        UpdateCloudVolume();
         // Проход SkyAtmosphere создают и удаляют вместе с компонентом неба,
         // поэтому объём ищут повторно; поиск по конвейеру редкий.
         if ((m_frameCounter % 30) == 0)
@@ -109,9 +129,13 @@ namespace VolumetricClouds
 
     void CloudscapeFeatureProcessor::LogGpuTiming()
     {
-        AZ::RPI::Pass* passes[] = { m_cloudscapeComputePass, m_cloudscapeReprojectionPass, m_cloudscapeRenderPass };
+        AZ::RPI::Pass* passes[] = { m_cloudVolumeBuildPass, m_cloudscapeComputePass, m_cloudscapeReprojectionPass, m_cloudscapeRenderPass };
         for (AZ::RPI::Pass* pass : passes)
         {
+            if (!pass)
+            {
+                continue;
+            }
             if (pass->IsTimestampQueryEnabled() != static_cast<bool>(r_cloudscapeGpuTiming))
             {
                 pass->SetTimestampQueryEnabled(r_cloudscapeGpuTiming);
@@ -121,11 +145,11 @@ namespace VolumetricClouds
         {
             return;
         }
-        auto toMs = [](AZ::RPI::Pass* pass) { return pass->GetLatestTimestampResult().GetDurationInNanoseconds() * 1.0e-6; };
+        auto toMs = [](AZ::RPI::Pass* pass) { return pass ? pass->GetLatestTimestampResult().GetDurationInNanoseconds() * 1.0e-6 : 0.0; };
         // AZ_Printf пишет в Game.log лаунчера; AZ_Info новый логгер в лаунчере
         // отфильтровывает, и замеры терялись.
-        AZ_Printf("Cloudscape", "GPU ms: march %.3f, reprojection %.3f, raster %.3f\n",
-            toMs(m_cloudscapeComputePass), toMs(m_cloudscapeReprojectionPass), toMs(m_cloudscapeRenderPass));
+        AZ_Printf("Cloudscape", "GPU ms: volume %.3f, march %.3f, reprojection %.3f, raster %.3f\n",
+            toMs(m_cloudVolumeBuildPass), toMs(m_cloudscapeComputePass), toMs(m_cloudscapeReprojectionPass), toMs(m_cloudscapeRenderPass));
     }
 
     void CloudscapeFeatureProcessor::AddRenderPasses([[maybe_unused]] AZ::RPI::RenderPipeline* renderPipeline)
@@ -147,6 +171,25 @@ namespace VolumetricClouds
             if (m_shaderConstantData)
             {
                 m_cloudscapeComputePass->UpdateShaderConstantData(*m_shaderConstantData);
+            }
+        }
+
+        // Сборка объёма идёт до марша: марш читает каскады текущего кадра.
+        AddPassRequestToRenderPipeline(renderPipeline, "Passes/CloudVolumeBuildPassRequest.azasset", "CloudscapeComputePass", true /*before*/);
+        {
+            const auto passName = AZ::Name("CloudVolumeBuildPass");
+            AZ::RPI::PassFilter passFilter = AZ::RPI::PassFilter::CreateWithPassName(passName, renderPipeline);
+            AZ::RPI::Pass* existingPass = AZ::RPI::PassSystemInterface::Get()->FindFirstPass(passFilter);
+            m_cloudVolumeBuildPass = azrtti_cast<CloudVolumeBuildPass*>(existingPass);
+            if (!m_cloudVolumeBuildPass)
+            {
+                AZ_Error(LogName, false, "%s Failed to find as RenderPass: %s", __FUNCTION__, passName.GetCStr());
+                return;
+            }
+            m_lastVolumeUpdateTime = AZStd::chrono::steady_clock::now();
+            if (m_shaderConstantData)
+            {
+                m_cloudVolumeBuildPass->UpdateShaderConstantData(*m_shaderConstantData);
             }
         }
 
@@ -190,13 +233,56 @@ namespace VolumetricClouds
     //! Functions called by CloudscapeComponentController START
     void CloudscapeFeatureProcessor::UpdateShaderConstantData(const CloudscapeShaderConstantData& shaderData)
     {
+        // Параметры плотности сравнивают с прошлой копией: объект
+        // контроллера изменяют до вызова, и сравнение по указателю
+        // ничего не даст. Параметры света и солнца плотность не меняют.
+        const bool densityChanged = !m_hasVolumeDensityData
+            || !IsDensityDataEqual(m_volumeDensityData, shaderData);
+        m_volumeDensityData = shaderData;
+        m_hasVolumeDensityData = true;
         m_shaderConstantData = &shaderData;
+
+        float slabBaseKm = 0.0f;
+        float slabThicknessKm = 1.0f;
+        shaderData.GetEffectiveSlab(slabBaseKm, slabThicknessKm);
+        m_volumeState.SetSlab(slabBaseKm, slabThicknessKm);
+        m_volumeState.SetWindVector(NormalizeWindDirection(shaderData.m_windDirection) * shaderData.m_windSpeedKmPerSec);
+        if (densityChanged)
+        {
+            m_volumeState.RequestFullRebuild();
+        }
+
         if (m_cloudscapeComputePass)
         {
             m_cloudscapeComputePass->UpdateShaderConstantData(shaderData);
         }
+        if (m_cloudVolumeBuildPass)
+        {
+            m_cloudVolumeBuildPass->UpdateShaderConstantData(shaderData);
+        }
     }
 
+    bool CloudscapeFeatureProcessor::IsDensityDataEqual(const CloudscapeShaderConstantData& a, const CloudscapeShaderConstantData& b)
+    {
+        const bool close = AZ::IsClose(a.m_uvwScale, b.m_uvwScale, 1e-5f)
+            && AZ::IsClose(a.m_planetRadiusKm, b.m_planetRadiusKm, 1e-4f)
+            && AZ::IsClose(a.m_cloudTopOffsetKm, b.m_cloudTopOffsetKm, 1e-5f)
+            && AZ::IsClose(a.m_cloudEdgeSharpness, b.m_cloudEdgeSharpness, 1e-5f)
+            && AZ::IsClose(a.m_overcastStartOktas, b.m_overcastStartOktas, 1e-5f)
+            && AZ::IsClose(a.m_overcastCurve, b.m_overcastCurve, 1e-5f)
+            && AZ::IsClose(a.m_overcastPatchContrast, b.m_overcastPatchContrast, 1e-5f)
+            && AZ::IsClose(a.m_overcastRelief, b.m_overcastRelief, 1e-5f)
+            && AZ::IsClose(a.m_weatherMapSizeKm, b.m_weatherMapSizeKm, 1e-4f);
+        return close
+            && a.m_clampedMipLevels == b.m_clampedMipLevels
+            && a.m_stratus == b.m_stratus
+            && a.m_stratocumulus == b.m_stratocumulus
+            && a.m_cumulus == b.m_cumulus
+            && a.m_altocumulus == b.m_altocumulus
+            && a.m_lowFrequencyNoiseTexture == b.m_lowFrequencyNoiseTexture
+            && a.m_highFrequencyNoiseTexture == b.m_highFrequencyNoiseTexture
+            && a.m_weatherMap == b.m_weatherMap;
+    }
     //! Functions called by CloudscapeComponentController END
     /////////////////////////////////////////////////////////////////////
 
@@ -208,6 +294,7 @@ namespace VolumetricClouds
         m_viewportSize = viewportContext->GetViewportSize();
 
         CreateOutputAttachments();
+        CreateDensityVolume();
 
         AZ::RHI::ImageDescriptor fallbackDesc = AZ::RHI::ImageDescriptor::Create3D(
             AZ::RHI::ImageBindFlags::ShaderReadWrite, 1, 1, 1, AZ::RHI::Format::R16G16B16A16_FLOAT);
@@ -248,6 +335,76 @@ namespace VolumetricClouds
         const AzFramework::WindowSize traceSize{ (m_viewportSize.m_width + 1) / 2, (m_viewportSize.m_height + 1) / 2 };
         m_cloudTrace = CreateCloudscapeOutputAttachment(AZ::Name(traceName), traceSize, AZ::RHI::Format::R32G32B32A32_UINT);
         AZ_Assert(!!m_cloudTrace, "Failed to create %s", traceName.c_str());
+    }
+
+    void CloudscapeFeatureProcessor::CreateDensityVolume()
+    {
+        AZ::RHI::ImageDescriptor descriptor = AZ::RHI::ImageDescriptor::Create3D(
+            AZ::RHI::ImageBindFlags::ShaderReadWrite, CloudVolumeState::GridSize, CloudVolumeState::GridSize,
+            CloudVolumeState::TotalSlices, AZ::RHI::Format::R16_FLOAT);
+        AZ::RHI::ClearValue clearValue = AZ::RHI::ClearValue::CreateVector4Float(0, 0, 0, 0);
+        m_densityVolume = AZ::RPI::AttachmentImage::Create(*AZ::RPI::ImageSystemInterface::Get()->GetSystemAttachmentPool(),
+            descriptor, AZ::Name(AZStd::string::format("CloudscapeDensityVolume_%p", static_cast<void*>(this))), &clearValue, nullptr);
+        AZ_Assert(!!m_densityVolume, "Failed to create the cloudscape density volume");
+        m_hasVolumeDensityData = false;
+    }
+
+    void CloudscapeFeatureProcessor::UpdateCloudVolume()
+    {
+        if (!m_cloudVolumeBuildPass || !m_cloudscapeComputePass)
+        {
+            return;
+        }
+        auto viewportContextInterface = AZ::Interface<AZ::RPI::ViewportContextRequestsInterface>::Get();
+        auto viewportContext = viewportContextInterface ? viewportContextInterface->GetViewportContextByScene(GetParentScene()) : nullptr;
+        if (!viewportContext)
+        {
+            return;
+        }
+
+        // Камера - в мировых (ENU) координатах, как и решётка объёма.
+        const AZ::Vector3 worldOriginOffsetKm = m_shaderConstantData
+            ? m_shaderConstantData->m_worldOriginOffsetKm
+            : AZ::Vector3::CreateZero();
+        const AZ::Vector3 cameraPositionKm = (viewportContext->GetCameraTransform().GetTranslation() - worldOriginOffsetKm * 1000.0f) * 0.001f;
+
+        const auto now = AZStd::chrono::steady_clock::now();
+        const float deltaTimeSec = AZStd::clamp(
+            AZStd::chrono::duration_cast<AZStd::chrono::duration<float>>(now - m_lastVolumeUpdateTime).count(), 0.0f, 0.5f);
+        m_lastVolumeUpdateTime = now;
+
+        if (r_cloudscapeVolumeRebuild)
+        {
+            m_volumeState.RequestFullRebuild();
+            r_cloudscapeVolumeRebuild = false;
+        }
+        // Перестройку начинают после первого исполнения прохода: пока
+        // конвейер компилируется, диспетчер пропускает его команды.
+        if (!m_cloudVolumeBuildPass->IsPipelineReady())
+        {
+            m_volumeState.RequestFullRebuild();
+        }
+
+        m_volumeState.Update(cameraPositionKm, deltaTimeSec, r_cloudscapeVolumeVoxelsPerFrame, m_volumeFrame);
+        m_cloudVolumeBuildPass->UpdateFrame(m_volumeFrame);
+        m_cloudscapeComputePass->SetVolumeFrame(m_volumeFrame);
+
+        if (r_cloudscapeVolumeDebug && (m_frameCounter % 120) == 0)
+        {
+            const CloudVolumeCascadeFrame& first = m_volumeFrame.m_cascades[0];
+            const CloudVolumeCascadeFrame& last = m_volumeFrame.m_cascades[3];
+            AZ_Printf("Cloudscape", "Volume: dispatch %ux%u at (%u,%u), wind (%.3f %.3f %.3f) km, camera (%.1f %.1f) km\n",
+                m_volumeFrame.m_dispatchWidth, m_volumeFrame.m_dispatchHeight, m_volumeFrame.m_dispatchX0, m_volumeFrame.m_dispatchY0,
+                m_volumeFrame.m_windOffsetKm.GetX(), m_volumeFrame.m_windOffsetKm.GetY(), m_volumeFrame.m_windOffsetKm.GetZ(),
+                cameraPositionKm.GetX(), cameraPositionKm.GetY());
+            AZ_Printf("Cloudscape", "Volume: cascade0 window (%.0f %.0f) voxel %.4f km, rectA (%.0f %.0f %.0f %.0f), rectB (%.0f %.0f %.0f %.0f)\n",
+                first.m_window.GetX(), first.m_window.GetY(), first.m_window.GetZ(),
+                first.m_rectA.GetX(), first.m_rectA.GetY(), first.m_rectA.GetZ(), first.m_rectA.GetW(),
+                first.m_rectB.GetX(), first.m_rectB.GetY(), first.m_rectB.GetZ(), first.m_rectB.GetW());
+            AZ_Printf("Cloudscape", "Volume: cascade3 window (%.0f %.0f) voxel %.3f km, layout (%.0f %.0f %.2f %.3f)\n",
+                last.m_window.GetX(), last.m_window.GetY(), last.m_window.GetZ(),
+                last.m_layout.GetX(), last.m_layout.GetY(), last.m_layout.GetZ(), last.m_layout.GetW());
+        }
     }
 
     void CloudscapeFeatureProcessor::UpdateSkyVolumeLUT()

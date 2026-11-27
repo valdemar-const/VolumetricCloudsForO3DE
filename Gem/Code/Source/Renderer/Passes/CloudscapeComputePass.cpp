@@ -1,10 +1,10 @@
 /*
-* Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
-*
-* SPDX-License-Identifier: Apache-2.0 OR MIT
-*
-*/
-
+ * Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+ 
 #include <Atom/RPI.Public/RenderPipeline.h>
 #include <Atom/RPI.Public/View.h>
 #include <Atom/RPI.Public/Scene.h>
@@ -16,12 +16,21 @@
 #include <Atom/RHI/FrameScheduler.h>
 #include <Atom/RHI/PipelineState.h>
 
+#include <AzCore/Console/IConsole.h>
+
 #include <Renderer/CloudscapeFeatureProcessor.h>
 #include "CloudscapeComputePass.h"
 
 namespace VolumetricClouds
 {
-    
+    // Отладочный вид марша: 1 - максимальная плотность объёма вдоль луча
+    // вместо цвета облака.
+    AZ_CVAR(uint32_t, r_cloudscapeVolumeMarchDebug, 0, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Debug view of the cloud march: 1 shows max density volume value along the ray.");
+    // 0 - марш всюду считает шум, как до объёма; 1 - дальше 10 км читает объём.
+    AZ_CVAR(uint32_t, r_cloudscapeVolumeEnabled, 1, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "0 marches the procedural noise everywhere, 1 reads the density volume beyond 10 km.");
+
     AZ::RPI::Ptr<CloudscapeComputePass> CloudscapeComputePass::Create(const AZ::RPI::PassDescriptor& descriptor)
     {
         AZ::RPI::Ptr<CloudscapeComputePass> pass = aznew CloudscapeComputePass(descriptor);
@@ -35,8 +44,6 @@ namespace VolumetricClouds
 
     CloudscapeComputePass::~CloudscapeComputePass()
     {
-        // Left this here, in case there are bugs that pop up related with destruction of the passes related with rendering clouds.
-        //AZ_Printf("ERASEME", "%s\n", __FUNCTION__);
     }
     
     void CloudscapeComputePass::InitializeInternal()
@@ -44,8 +51,6 @@ namespace VolumetricClouds
         AZ::RPI::ComputePass::InitializeInternal();
 
         m_srgNeedsUpdate = (m_shaderConstantData != nullptr);
-
-        //InitializeShaderVariant();
     }
 
     void CloudscapeComputePass::SetImageAttachmentBinding(uint32_t attachmentIndex, AZ::Data::Instance<AZ::RPI::AttachmentImage> attachmentImage)
@@ -109,107 +114,43 @@ namespace VolumetricClouds
     
     void CloudscapeComputePass::CompileResources(const AZ::RHI::FrameGraphCompileContext& context)
     {
-       AZ_Assert(m_shaderResourceGroup != nullptr, "CloudscapeComputePass %s has a null shader resource group when calling Compile.", GetPathName().GetCStr());
+        AZ_Assert(m_shaderResourceGroup != nullptr, "CloudscapeComputePass %s has a null shader resource group when calling Compile.", GetPathName().GetCStr());
 
-       m_shaderResourceGroup->SetConstant(m_pixelIndex4x4Index, m_pixelIndex4x4);
+        m_shaderResourceGroup->SetConstant(m_pixelIndex4x4Index, m_pixelIndex4x4);
 
-       if (m_srgNeedsUpdate && m_shaderConstantData)
-       {
-           m_shaderResourceGroup->SetConstant(m_uvwScaleIndex, m_shaderConstantData->m_uvwScale);
-           m_shaderResourceGroup->SetConstant(m_maxMipLevelsIndex, m_shaderConstantData->m_clampedMipLevels);
+        if (m_srgNeedsUpdate && m_shaderConstantData)
+        {
+            SetCloudDensitySrgConstants(*m_shaderResourceGroup, *m_shaderConstantData);
 
-           const auto minSteps = AZStd::min<uint32_t>(m_shaderConstantData->m_minRayMarchingSteps, m_shaderConstantData->m_maxRayMarchingSteps);
-           const auto maxSteps = AZStd::max<uint32_t>(m_shaderConstantData->m_minRayMarchingSteps, m_shaderConstantData->m_maxRayMarchingSteps);
-           m_shaderResourceGroup->SetConstant(m_minRayMarchingStepsIndex, minSteps);
-           m_shaderResourceGroup->SetConstant(m_maxRayMarchingStepsIndex, maxSteps);
+            const auto minSteps = AZStd::min<uint32_t>(m_shaderConstantData->m_minRayMarchingSteps, m_shaderConstantData->m_maxRayMarchingSteps);
+            const auto maxSteps = AZStd::max<uint32_t>(m_shaderConstantData->m_minRayMarchingSteps, m_shaderConstantData->m_maxRayMarchingSteps);
+            m_shaderResourceGroup->SetConstant(m_minRayMarchingStepsIndex, minSteps);
+            m_shaderResourceGroup->SetConstant(m_maxRayMarchingStepsIndex, maxSteps);
 
+            AZ::Color sunColorAndIntensity = AZ::Color::CreateFromVector3AndFloat(m_shaderConstantData->m_sunColor, m_shaderConstantData->m_sunLightIntensity);
+            m_shaderResourceGroup->SetConstant(m_sunColorAndIntensityIndex, sunColorAndIntensity);
 
-           m_shaderResourceGroup->SetConstant(m_planetRadiusKmIndex, static_cast<float>(m_shaderConstantData->m_planetRadiusKm));
-           float slabBaseKm = 0.0f;
-           float slabThicknessKm = 1.0f;
-           m_shaderConstantData->GetEffectiveSlab(slabBaseKm, slabThicknessKm);
-           slabThicknessKm = AZStd::max(slabThicknessKm, 0.05f);
-           m_shaderResourceGroup->SetConstant(m_cloudSlabDistanceAboveSeaLevelKmIndex, slabBaseKm);
-           m_shaderResourceGroup->SetConstant(m_cloudSlabThicknessKmIndex, slabThicknessKm);
+            AZ::Color ambientLightColorAndIntensity = m_shaderConstantData->m_ambientLightColor;
+            ambientLightColorAndIntensity.SetA(m_shaderConstantData->m_ambientLightIntensity);
+            m_shaderResourceGroup->SetConstant(m_ambientLightColorAndIntensityIndex, ambientLightColorAndIntensity);
+            
+            m_shaderResourceGroup->SetConstant(m_directionTowardsTheSunIndex, m_shaderConstantData->m_directionTowardsTheSun);
 
-           AZ::Color sunColorAndIntensity = AZ::Color::CreateFromVector3AndFloat(m_shaderConstantData->m_sunColor, m_shaderConstantData->m_sunLightIntensity);
-           m_shaderResourceGroup->SetConstant(m_sunColorAndIntensityIndex, sunColorAndIntensity);
+            // The user inputs the data in [m-1], but the shader assumes all the data is computed in Km.
+            const float absorptionCoefficient = m_shaderConstantData->m_cloudMaterialProperties.m_absorptionCoefficient * (1000.0f); //* 10.0f);
+            const float scatteringCoefficient = m_shaderConstantData->m_cloudMaterialProperties.m_scatteringCoefficient * (1000.0f);// *10.0f);
+            m_shaderResourceGroup->SetConstant(m_aCoefIndex, absorptionCoefficient);
+            m_shaderResourceGroup->SetConstant(m_sCoefIndex, scatteringCoefficient);
+            m_shaderResourceGroup->SetConstant(m_henyeyGreensteinGIndex, m_shaderConstantData->m_cloudMaterialProperties.m_henyeyGreensteinG);
+            AZ::Vector3 abc(m_shaderConstantData->m_cloudMaterialProperties.m_multiScatteringA,
+                m_shaderConstantData->m_cloudMaterialProperties.m_multiScatteringB,
+                m_shaderConstantData->m_cloudMaterialProperties.m_multiScatteringC);
+            m_shaderResourceGroup->SetConstant(m_multipleScatteringABCIndex,  abc);
 
-           AZ::Color ambientLightColorAndIntensity = m_shaderConstantData->m_ambientLightColor;
-           ambientLightColorAndIntensity.SetA(m_shaderConstantData->m_ambientLightIntensity);
-           m_shaderResourceGroup->SetConstant(m_ambientLightColorAndIntensityIndex, ambientLightColorAndIntensity);
-           
-           m_shaderResourceGroup->SetConstant(m_directionTowardsTheSunIndex, m_shaderConstantData->m_directionTowardsTheSun);
-
-           // The user inputs the data in [m-1], but the shader assumes all the data is computed in Km.
-           const float absorptionCoefficient = m_shaderConstantData->m_cloudMaterialProperties.m_absorptionCoefficient * (1000.0f); //* 10.0f);
-           const float scatteringCoefficient = m_shaderConstantData->m_cloudMaterialProperties.m_scatteringCoefficient * (1000.0f);// *10.0f);
-           m_shaderResourceGroup->SetConstant(m_aCoefIndex, absorptionCoefficient);
-           m_shaderResourceGroup->SetConstant(m_sCoefIndex, scatteringCoefficient);
-           m_shaderResourceGroup->SetConstant(m_henyeyGreensteinGIndex, m_shaderConstantData->m_cloudMaterialProperties.m_henyeyGreensteinG);
-           AZ::Vector3 abc(m_shaderConstantData->m_cloudMaterialProperties.m_multiScatteringA,
-               m_shaderConstantData->m_cloudMaterialProperties.m_multiScatteringB,
-               m_shaderConstantData->m_cloudMaterialProperties.m_multiScatteringC);
-           m_shaderResourceGroup->SetConstant(m_multipleScatteringABCIndex,  abc);
-
-           m_shaderResourceGroup->SetConstant(m_weatherMapSizeKmIndex, m_shaderConstantData->m_weatherMapSizeKm);
-           // Без карты погоды шейдер получает белую системную текстуру и
-           // берёт покрытие из шума пятен.
-           const bool hasWeatherMap = static_cast<bool>(m_shaderConstantData->m_weatherMap);
-           m_shaderResourceGroup->SetConstant(m_weatherMapInfluenceIndex, hasWeatherMap ? 1.0f : 0.0f);
-
-           AZ::Vector3 windDirection = m_shaderConstantData->m_windDirection;
-           const float windDirectionLength = windDirection.GetLength();
-           windDirection = AZ::IsClose(windDirectionLength, 0.0f, 0.01f)
-               ? AZ::Vector3::CreateZero()
-               : (windDirection / windDirectionLength);
-           m_shaderResourceGroup->SetConstant(m_windSpeedKmPerSecIndex, m_shaderConstantData->m_windSpeedKmPerSec);
-           m_shaderResourceGroup->SetConstant(m_windDirectionIndex, windDirection);
-           m_shaderResourceGroup->SetConstant(m_worldOriginOffsetKmIndex, m_shaderConstantData->m_worldOriginOffsetKm);
-           m_shaderResourceGroup->SetConstant(m_cloudTopOffsetKmIndex, m_shaderConstantData->m_cloudTopOffsetKm);
-           m_shaderResourceGroup->SetConstant(m_cloudEdgeSharpnessIndex, m_shaderConstantData->m_cloudEdgeSharpness);
-            m_shaderResourceGroup->SetConstant(m_overcastStartOktasIndex, m_shaderConstantData->m_overcastStartOktas);
-            m_shaderResourceGroup->SetConstant(m_overcastCurveIndex, m_shaderConstantData->m_overcastCurve);
-            m_shaderResourceGroup->SetConstant(m_overcastPatchContrastIndex, m_shaderConstantData->m_overcastPatchContrast);
-            m_shaderResourceGroup->SetConstant(m_overcastReliefIndex, m_shaderConstantData->m_overcastRelief);
+            m_shaderResourceGroup->SetConstant(m_phaseBackLobeGIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeG);
+            m_shaderResourceGroup->SetConstant(m_phaseBackLobeWeightIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeWeight);
             m_shaderResourceGroup->SetConstant(m_silverLiningIntensityIndex, m_shaderConstantData->m_silverLiningIntensity);
             m_shaderResourceGroup->SetConstant(m_silverLiningSpreadIndex, m_shaderConstantData->m_silverLiningSpread);
-           // Шейдер работает с долями толщины слоя облаков, а настройки слоя
-           // типа заданы в км.
-           const auto setCloudLayer = [&](const CloudLayerParams& layer, AZ::RHI::ShaderInputNameIndex& layerIndex,
-               AZ::RHI::ShaderInputNameIndex& shapeIndex)
-           {
-               static constexpr float MaxBaseReliefKm = 0.5f;
-               const float cover = layer.IsActive() ? layer.m_cover : 0.0f;
-               const float reliefKm = layer.m_baseRelief * AZStd::min(MaxBaseReliefKm, 0.4f * layer.m_thicknessKm);
-               m_shaderResourceGroup->SetConstant(layerIndex, AZ::Vector4(
-                   (layer.m_baseKm - slabBaseKm) / slabThicknessKm,
-                   layer.m_thicknessKm / slabThicknessKm,
-                   cover,
-                   layer.m_density));
-               m_shaderResourceGroup->SetConstant(shapeIndex, AZ::Vector4(
-                   layer.m_topVariation,
-                   reliefKm / slabThicknessKm,
-                   layer.m_baseRelief,
-                   0.0f));
-           };
-           CloudLayerParams stratus;
-           CloudLayerParams stratocumulus;
-           CloudLayerParams cumulus;
-           CloudLayerParams altocumulus;
-           m_shaderConstantData->GetLayerParams(stratus, stratocumulus, cumulus, altocumulus);
-           setCloudLayer(stratus, m_stratusLayerIndex, m_stratusShapeIndex);
-           setCloudLayer(stratocumulus, m_stratocumulusLayerIndex, m_stratocumulusShapeIndex);
-           setCloudLayer(cumulus, m_cumulusLayerIndex, m_cumulusShapeIndex);
-           setCloudLayer(altocumulus, m_altocumulusLayerIndex, m_altocumulusShapeIndex);
-           m_shaderResourceGroup->SetConstant(m_phaseBackLobeGIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeG);
-           m_shaderResourceGroup->SetConstant(m_phaseBackLobeWeightIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeWeight);
-
-           m_shaderResourceGroup->SetImage(m_lowFreqNoiseTextureImageIndex, m_shaderConstantData->m_lowFrequencyNoiseTexture);
-           m_shaderResourceGroup->SetImage(m_highFreqNoiseTextureImageIndex, m_shaderConstantData->m_highFrequencyNoiseTexture);
-           m_shaderResourceGroup->SetImage(m_weatherMapImageIndex, hasWeatherMap
-               ? m_shaderConstantData->m_weatherMap
-               : AZ::RPI::ImageSystemInterface::Get()->GetSystemImage(AZ::RPI::SystemImage::White));
 
             // Радиусы и усиление берут из констант компонента, флаг наличия
             // LUT - из результата поиска прохода в конвейере.
@@ -221,18 +162,28 @@ namespace VolumetricClouds
             m_shaderResourceGroup->SetImage(m_skyViewLUTImageIndex, m_skyViewLUT);
             m_shaderResourceGroup->SetImage(m_skyTransmittanceLUTImageIndex, m_skyTransmittanceLUT);
 
-           m_srgNeedsUpdate = false;
-       }
+            m_srgNeedsUpdate = false;
+        }
 
-       AZ::RPI::ComputePass::CompileResources(context);
+        // Сдвиг ветра и окна каскадов меняются каждый кадр: сборка объёма
+        // и марш читают одну решётку.
+        AZ::RHI::ShaderInputNameIndex windOffsetIndex("m_windOffsetKm");
+        m_shaderResourceGroup->SetConstant(windOffsetIndex, m_frame.m_windOffsetKm);
+        AZ::RHI::ShaderInputNameIndex cascadeWindowIndex("m_cascadeWindow");
+        AZ::RHI::ShaderInputNameIndex cascadeLayoutIndex("m_cascadeLayout");
+        for (uint32_t cascade = 0; cascade < CloudVolumeState::CascadeCount; cascade++)
+        {
+            m_shaderResourceGroup->SetConstant(cascadeWindowIndex, m_frame.m_cascades[cascade].m_window, cascade);
+            m_shaderResourceGroup->SetConstant(cascadeLayoutIndex, m_frame.m_cascades[cascade].m_layout, cascade);
+        }
+        AZ::RHI::ShaderInputNameIndex debugModeIndex("m_debugMode");
+        m_shaderResourceGroup->SetConstant(debugModeIndex, static_cast<uint32_t>(r_cloudscapeVolumeMarchDebug));
+        AZ::RHI::ShaderInputNameIndex volumeEnabledIndex("m_volumeEnabled");
+        m_shaderResourceGroup->SetConstant(volumeEnabledIndex, static_cast<uint32_t>(r_cloudscapeVolumeEnabled));
+
+        AZ::RPI::ComputePass::CompileResources(context);
     }
     
-    
-    // void CloudscapeComputePass::BuildCommandListInternal(const AZ::RHI::FrameGraphExecuteContext& context)
-    // {
-    //     AZ::RPI::ComputePass::BuildCommandListInternal(context);
-    // }
-
 
     void CloudscapeComputePass::UpdateShaderConstantData(const CloudscapeShaderConstantData& shaderData)
     {
@@ -270,10 +221,15 @@ namespace VolumetricClouds
         m_pixelIndex4x4 = frameCounter % 16;
     }
 
+    void CloudscapeComputePass::SetVolumeFrame(const CloudVolumeFrame& frame)
+    {
+        m_frame = frame;
+    }
+
     // ComputePass overrides...
     void CloudscapeComputePass::OnShaderReloadedInternal()
     {
         m_srgNeedsUpdate = true;
     }
 
-}   // VolumetricClouds AZ
+}   // VolumetricClouds AZ 

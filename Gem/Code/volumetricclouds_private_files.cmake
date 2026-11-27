@@ -37,6 +37,8 @@ set(FILES
     Source/Renderer/CloudLayers.h
     Source/Renderer/CloudscapeShaderConstantData.cpp
     Source/Renderer/CloudscapeShaderConstantData.h
+    Source/Renderer/CloudVolumeState.cpp
+    Source/Renderer/CloudVolumeState.h
     Source/Renderer/Passes/CloudTextureComputePass.cpp
     Source/Renderer/Passes/CloudTextureComputePass.h
     Source/Renderer/Passes/CloudTextureComputeData.cpp
@@ -45,4 +47,6 @@ set(FILES
     Source/Renderer/Passes/CloudscapeRasterPass.h
     Source/Renderer/Passes/CloudscapeComputePass.cpp
     Source/Renderer/Passes/CloudscapeComputePass.h
+    Source/Renderer/Passes/CloudVolumeBuildPass.cpp
+    Source/Renderer/Passes/CloudVolumeBuildPass.h
 )

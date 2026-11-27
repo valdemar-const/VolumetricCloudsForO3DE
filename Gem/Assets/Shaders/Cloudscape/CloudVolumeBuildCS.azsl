@@ -1,0 +1,169 @@
+/*
+ * Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+#include <Atom/Features/SrgSemantics.azsli>
+
+#include "CloudscapeDensity.azsli"
+
+// Сборка воксельного объёма плотности. Четыре каскада лежат в одной
+// 3D-текстуре: у всех 512 клеток по горизонтали, каскады различаются
+// числом слоёв по высоте. Каждый кадр проход пересчитывает только
+// заданные клетки окна: входящие столбцы и полосы полной перестройки.
+// Среднее считают по отсчётам полной плотности внутри вокселя.
+
+partial ShaderResourceGroup PassSrg
+{
+    // R - средняя плотность в вокселе.
+    RWTexture3D<float> m_densityVolume;
+
+    // Каскад i: x, y - номер клетки левого нижнего угла окна в системе
+    // воздуха, z - воксель, км.
+    [[pad_to(16)]]
+    float4 m_cascadeWindow[4];
+    // x - смещение слоёв каскада в общей текстуре, y - число слоёв,
+    // z - нижняя граница по высоте, км, w - воксель по высоте, км.
+    float4 m_cascadeLayout[4];
+    // Обновляемые клетки окна: x0, y0, ширина, высота. Координаты
+    // отсчитывают от левого нижнего угла окна. Прямоугольник B пуст,
+    // когда обновляют одну полосу.
+    float4 m_cascadeRectA[4];
+    float4 m_cascadeRectB[4];
+
+    // Начало диспатча в клетках окна.
+    float2 m_dispatchOrigin;
+
+    // Отладочный режим: 0 - плотность, 1 - константа, 2 - покрытие слоя,
+    // 3 - влияние карты погоды, 4 - масштаб шума, 5 - шум формы, 6 - доля
+    // высоты, 7 - покрытие карты погоды.
+    uint m_debugMode;
+}
+
+static const int VolumeGridSize = 512;
+static const int VolumeCascadeCount = 4;
+// Отсчётов плотности на ось вокселя, всего 2 * 2 * 2 = 8.
+static const int VolumeSupersamplesPerAxis = 2;
+
+bool InsideRect(float4 rect, uint2 cell)
+{
+    return rect.z > 0.0 && rect.w > 0.0
+        && cell.x >= rect.x && cell.y >= rect.y
+        && cell.x < rect.x + rect.z && cell.y < rect.y + rect.w;
+}
+
+[numthreads(8, 8, 1)]
+void MainCS(uint3 thread_id: SV_DispatchThreadID)
+{
+    // Слой общей текстуры задаёт каскад и слой внутри каскада.
+    const int slice = int(thread_id.z);
+    int cascade = -1;
+    int cascadeSlice = 0;
+    [unroll]
+    for (int i = 0; i < VolumeCascadeCount; i++)
+    {
+        const int offset = int(PassSrg::m_cascadeLayout[i].x);
+        if (slice >= offset && slice < offset + int(PassSrg::m_cascadeLayout[i].y))
+        {
+            cascade = i;
+            cascadeSlice = slice - offset;
+        }
+    }
+    if (cascade < 0)
+    {
+        return;
+    }
+
+    const uint2 windowCell = uint2(PassSrg::m_dispatchOrigin) + uint2(thread_id.xy);
+    if (!InsideRect(PassSrg::m_cascadeRectA[cascade], windowCell)
+        && !InsideRect(PassSrg::m_cascadeRectB[cascade], windowCell))
+    {
+        return;
+    }
+
+    // Тексель - номер клетки по модулю размера сетки: окно идёт по
+    // замкнутой текстуре, и столбец, ушедший назад, перезаписывают
+    // входящим спереди без копирования.
+    const int2 cell = int2(PassSrg::m_cascadeWindow[cascade].xy) + int2(windowCell);
+    const int texelX = ((cell.x % VolumeGridSize) + VolumeGridSize) % VolumeGridSize;
+    const int texelY = ((cell.y % VolumeGridSize) + VolumeGridSize) % VolumeGridSize;
+
+    const float voxelKm = PassSrg::m_cascadeWindow[cascade].z;
+    const float4 layout = PassSrg::m_cascadeLayout[cascade];
+
+    // Плотность вокселя - среднее отсчётов полной плотности внутри него.
+    // Усредняют после порога покрытия: порог по размытому шуму даёт
+    // меньше облаков, а среднее плотности сохраняет долю неба.
+    float densitySum = 0.0;
+    float3 centerWorldPosKm = 0.0;
+    float centerHeightFraction = 0.0;
+    [unroll]
+    for (int sz = 0; sz < VolumeSupersamplesPerAxis; sz++)
+    {
+        [unroll]
+        for (int sy = 0; sy < VolumeSupersamplesPerAxis; sy++)
+        {
+            [unroll]
+            for (int sx = 0; sx < VolumeSupersamplesPerAxis; sx++)
+            {
+                const float3 offset = (float3(sx, sy, sz) + 0.5) / float(VolumeSupersamplesPerAxis) - 0.5;
+                // Решётка неподвижна в системе воздуха. World-координаты
+                // получают сдвигом ветра, и SampleCloudDensity вычитает
+                // тот же сдвиг: воксель не зависит от момента сборки.
+                const float2 airKm = (float2(cell) + 0.5 + offset.xy) * voxelKm;
+                const float heightKm = layout.z + (cascadeSlice + 0.5 + offset.z) * layout.w;
+                const float2 enuKm = airKm + PassSrg::m_windOffsetKm.xy;
+                const float radiusKm = PassSrg::m_planetRadiusKm + heightKm;
+                // Точка на сфере с центром планеты: высота над уровнем моря
+                // равна heightKm на любом удалении от начала координат.
+                const float zPlanetKm = sqrt(max(radiusKm * radiusKm - dot(enuKm, enuKm), 0.0));
+                const float3 worldPosKm = float3(enuKm, zPlanetKm);
+                const float heightFraction = PassSrg::GetHeightFraction(worldPosKm);
+                if (sx == 0 && sy == 0 && sz == 0)
+                {
+                    centerWorldPosKm = worldPosKm;
+                    centerHeightFraction = heightFraction;
+                }
+                if (PassSrg::m_debugMode == 0u)
+                {
+                    densitySum += SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true);
+                }
+            }
+        }
+    }
+
+    float value = densitySum / float(VolumeSupersamplesPerAxis * VolumeSupersamplesPerAxis * VolumeSupersamplesPerAxis);
+    if (PassSrg::m_debugMode == 1u)
+    {
+        value = 0.5;
+    }
+    else if (PassSrg::m_debugMode == 2u)
+    {
+        value = PassSrg::m_cumulusLayer.z / 8.0;
+    }
+    else if (PassSrg::m_debugMode == 3u)
+    {
+        value = PassSrg::m_weatherMapInfluence * 0.5;
+    }
+    else if (PassSrg::m_debugMode == 4u)
+    {
+        value = PassSrg::m_uvwScale;
+    }
+    else if (PassSrg::m_debugMode == 5u)
+    {
+        const float3 noisePosKm = PassSrg::ApplyWindEffect(centerWorldPosKm, centerHeightFraction);
+        value = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, noisePosKm * PassSrg::m_uvwScale, 0.0).r;
+    }
+    else if (PassSrg::m_debugMode == 6u)
+    {
+        value = centerHeightFraction;
+    }
+    else if (PassSrg::m_debugMode == 7u)
+    {
+        const float3 weatherPosKm = PassSrg::ApplyWindEffect(centerWorldPosKm, centerHeightFraction);
+        value = PassSrg::GetWeatherData(weatherPosKm).r;
+    }
+    PassSrg::m_densityVolume[int3(texelX, texelY, slice)] = value;
+}

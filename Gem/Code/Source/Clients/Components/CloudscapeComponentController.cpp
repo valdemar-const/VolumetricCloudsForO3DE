@@ -396,9 +396,11 @@ namespace VolumetricClouds
             {
                 AZ_Info(LogName, "The weather map texture asset is ready: %s", asset.GetHint().c_str());
                 m_configuration.m_weatherMap = asset;
+                // Вызов исполняется в следующем тике: уровень могут успеть
+                // выгрузить, и ассет карты станет пустым.
                 auto updateTexture = [this]()
                 {
-                    if (m_cloudscapeFeatureProcessor)
+                    if (m_cloudscapeFeatureProcessor && m_configuration.m_weatherMap.IsReady())
                     {
                         m_configuration.m_shaderConstantData.m_weatherMap = AZ::RPI::StreamingImage::FindOrCreate(m_configuration.m_weatherMap);
                         m_cloudscapeFeatureProcessor->UpdateShaderConstantData(m_configuration.m_shaderConstantData);

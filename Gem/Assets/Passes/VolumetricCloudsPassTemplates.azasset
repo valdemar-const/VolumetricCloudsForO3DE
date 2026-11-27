@@ -27,6 +27,10 @@
             {
                 "Name": "CloudscapeReprojectionComputePassTemplate", 
                 "Path": "Passes/CloudscapeReprojectionComputePass.pass"
+            },
+            {
+                "Name": "CloudVolumeBuildPassTemplate",
+                "Path": "Passes/CloudVolumeBuildPass.pass"
             }
         ]
     }

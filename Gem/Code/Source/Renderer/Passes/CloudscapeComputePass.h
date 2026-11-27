@@ -17,6 +17,7 @@
 #include <Atom/RPI.Public/Shader/ShaderResourceGroup.h>
 #include <Atom/RPI.Public/Image/StreamingImage.h>
 
+#include <Renderer/CloudVolumeState.h>
 #include <Renderer/CloudscapeShaderConstantData.h>
 
 namespace VolumetricClouds
@@ -49,6 +50,10 @@ namespace VolumetricClouds
 
         void UpdateFrameCounter(uint32_t frameCounter);
 
+        //! Окна каскадов объёма и сдвиг ветра на кадр: марш читает объём
+        //! теми же клетками решётки, какими их записала сборка.
+        void SetVolumeFrame(const CloudVolumeFrame& frame);
+
         //! LUT неба и трансмиссии гема SkyAtmosphere. Без гема передают
         //! заглушки и нулевой флаг: ambient остаётся цветом компонента.
         void SetSkyLightTextures(const AZ::Data::Instance<AZ::RPI::AttachmentImage>& skyViewLUT,
@@ -76,54 +81,23 @@ namespace VolumetricClouds
         bool m_srgNeedsUpdate = true;
         const CloudscapeShaderConstantData* m_shaderConstantData = nullptr;
         uint32_t m_pixelIndex4x4 = 0; // Frame Counter % 16.
+        CloudVolumeFrame m_frame;
 
         AZ::RHI::ShaderInputNameIndex m_pixelIndex4x4Index = "m_pixelIndex4x4";
-
-        AZ::RHI::ShaderInputNameIndex m_uvwScaleIndex = "m_uvwScale";
-        AZ::RHI::ShaderInputNameIndex m_maxMipLevelsIndex = "m_maxMipLevels";
         AZ::RHI::ShaderInputNameIndex m_minRayMarchingStepsIndex = "m_minRayMarchingSteps";
         AZ::RHI::ShaderInputNameIndex m_maxRayMarchingStepsIndex = "m_maxRayMarchingSteps";
-
-        AZ::RHI::ShaderInputNameIndex m_planetRadiusKmIndex = "m_planetRadiusKm";
-        AZ::RHI::ShaderInputNameIndex m_cloudSlabDistanceAboveSeaLevelKmIndex = "m_cloudSlabDistanceAboveSeaLevelKm";
-        AZ::RHI::ShaderInputNameIndex m_cloudSlabThicknessKmIndex = "m_cloudSlabThicknessKm";
-
         AZ::RHI::ShaderInputNameIndex m_sunColorAndIntensityIndex = "m_sunColorAndIntensity";
         AZ::RHI::ShaderInputNameIndex m_ambientLightColorAndIntensityIndex = "m_ambientLightColorAndIntensity";
         AZ::RHI::ShaderInputNameIndex m_directionTowardsTheSunIndex = "m_directionTowardsTheSun";
-
-        AZ::RHI::ShaderInputNameIndex m_weatherMapSizeKmIndex = "m_weatherMapSizeKm";
-        AZ::RHI::ShaderInputNameIndex m_weatherMapInfluenceIndex = "m_weatherMapInfluence";
-        AZ::RHI::ShaderInputNameIndex m_windSpeedKmPerSecIndex = "m_windSpeedKmPerSec";
-        AZ::RHI::ShaderInputNameIndex m_windDirectionIndex = "m_windDirection";
-        AZ::RHI::ShaderInputNameIndex m_worldOriginOffsetKmIndex = "m_worldOriginOffsetKm";
-        AZ::RHI::ShaderInputNameIndex m_cloudTopOffsetKmIndex = "m_cloudTopOffsetKm";
-        AZ::RHI::ShaderInputNameIndex m_cloudEdgeSharpnessIndex = "m_cloudEdgeSharpness";
-        AZ::RHI::ShaderInputNameIndex m_overcastStartOktasIndex = "m_overcastStartOktas";
-        AZ::RHI::ShaderInputNameIndex m_overcastCurveIndex = "m_overcastCurve";
-        AZ::RHI::ShaderInputNameIndex m_overcastPatchContrastIndex = "m_overcastPatchContrast";
-        AZ::RHI::ShaderInputNameIndex m_overcastReliefIndex = "m_overcastRelief";
-        AZ::RHI::ShaderInputNameIndex m_silverLiningIntensityIndex = "m_silverLiningIntensity";
-        AZ::RHI::ShaderInputNameIndex m_silverLiningSpreadIndex = "m_silverLiningSpread";
-        AZ::RHI::ShaderInputNameIndex m_stratusLayerIndex = "m_stratusLayer";
-        AZ::RHI::ShaderInputNameIndex m_stratusShapeIndex = "m_stratusShape";
-        AZ::RHI::ShaderInputNameIndex m_stratocumulusLayerIndex = "m_stratocumulusLayer";
-        AZ::RHI::ShaderInputNameIndex m_stratocumulusShapeIndex = "m_stratocumulusShape";
-        AZ::RHI::ShaderInputNameIndex m_cumulusLayerIndex = "m_cumulusLayer";
-        AZ::RHI::ShaderInputNameIndex m_cumulusShapeIndex = "m_cumulusShape";
-        AZ::RHI::ShaderInputNameIndex m_altocumulusLayerIndex = "m_altocumulusLayer";
-        AZ::RHI::ShaderInputNameIndex m_altocumulusShapeIndex = "m_altocumulusShape";
         AZ::RHI::ShaderInputNameIndex m_phaseBackLobeGIndex = "m_phaseBackLobeG";
         AZ::RHI::ShaderInputNameIndex m_phaseBackLobeWeightIndex = "m_phaseBackLobeWeight";
+        AZ::RHI::ShaderInputNameIndex m_silverLiningIntensityIndex = "m_silverLiningIntensity";
+        AZ::RHI::ShaderInputNameIndex m_silverLiningSpreadIndex = "m_silverLiningSpread";
 
         AZ::RHI::ShaderInputNameIndex m_aCoefIndex = "m_aCoef";
         AZ::RHI::ShaderInputNameIndex m_sCoefIndex = "m_sCoef";
         AZ::RHI::ShaderInputNameIndex m_henyeyGreensteinGIndex = "m_henyeyGreensteinG";
         AZ::RHI::ShaderInputNameIndex m_multipleScatteringABCIndex = "m_multipleScatteringABC";
-
-        AZ::RHI::ShaderInputNameIndex m_lowFreqNoiseTextureImageIndex = "m_lowFreqNoiseTexture";
-        AZ::RHI::ShaderInputNameIndex m_highFreqNoiseTextureImageIndex = "m_highFreqNoiseTexture";
-        AZ::RHI::ShaderInputNameIndex m_weatherMapImageIndex = "m_weatherMap";
 
         AZ::RHI::ShaderInputNameIndex m_skyLightParamsIndex = "m_skyLightParams";
         AZ::RHI::ShaderInputNameIndex m_skyViewLUTImageIndex = "m_skyViewLUT";

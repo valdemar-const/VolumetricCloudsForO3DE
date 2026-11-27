@@ -14,6 +14,13 @@
                     "Pass": "DepthPrePass",
                     "Attachment": "Depth"
                 }
+            },
+            {
+                "LocalSlot": "DensityVolume",
+                "AttachmentRef": {
+                    "Pass": "CloudVolumeBuildPass",
+                    "Attachment": "Output"
+                }
             }
         ]
     }

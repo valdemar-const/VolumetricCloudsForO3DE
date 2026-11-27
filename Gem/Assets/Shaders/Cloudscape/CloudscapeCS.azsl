@@ -1,9 +1,9 @@
 /*
-* Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
-*
-* SPDX-License-Identifier: Apache-2.0 OR MIT
-*
-*/
+ * Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
 
 #include <scenesrg_all.srgi>
 #include <viewsrg_all.srgi>
@@ -12,41 +12,15 @@
 #include <Atom/Features/ScreenSpace/ScreenSpaceUtil.azsli>
 
 #include "CloudscapeCommon.azsli"
+#include "CloudscapeDensity.azsli"
 
-ShaderResourceGroup PassSrg : SRG_PerPass
+partial ShaderResourceGroup PassSrg
 {
     // A number from 0 .. 15. Defines the pixel index
     // within each 2x2 block that will be ray marched in this frame. 
     uint m_pixelIndex4x4;
 
-    // Used to scale world position XYZ when sampling
-    // the Noise Textures during ray marching.
-    float m_uvwScale; // = 0.25;
-
-    // Number of mip levels available in the low frequency
-    // texture. The low frequency texture is assumed to be larger
-    // than the high frequency noise texture.
-    // typically the low freq texture is 128,128,128
-    // and the high freq is 32,32,32.
-    // When sampling the high frequency texture we subtract 2
-    // from the mip level chosen when sampling the low freq texture. 
-    uint m_maxMipLevels;
-
     // The Ray Marching Steps impact performance greatly.
-    // See the following results from an NVIDIA 4090 RTX @2560x1440:
-    // For 6 light integration steps:
-    // Min Steps 64, Max Steps 96, 529,408ns
-    // Min Steps 64, Max Steps 96, 524,288ns
-    // Min Steps 48, Max Steps 96, 520,192ns - No visual degradation
-    // Min Steps 48, Max Steps 96, 512,000ns - No Visual degradation
-    // Min Steps 32, Max Steps 64, 397,312ns - No Visual degradation
-    // Min Steps 32, Max Steps 64, 388,096ns - No Visual degradation
-    // Min Steps 24, Max Steps 48, 316,416ns - No Visual degradation
-    // Min Steps 24, Max Steps 48, 314,368ns - No Visual degradation
-    // Min Steps 16, Max Steps 32, 238,592ns - tiny bit of banding at long distance
-    // Min Steps 16, Max Steps 32, 249,856ns - tiny bit of banding at long distance
-    // Min Steps  8, Max Steps 16, 166,912ns - little bit of banding starting at mid distance
-    // Min Steps  8, Max Steps 16, 162,816ns - little bit of banding starting at mid distance 
     // Minimum number of ray marching steps used to calculate transmittance.
     // For practical purposes should never be less than 8.
     // Value 24 gives decent results.
@@ -55,12 +29,6 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     // For practical purposes should never be more than than 128.
     // Value 48 gives decent results.
     uint m_maxRayMarchingSteps;
-
-    // Planetary data
-    [[pad_to(16)]]
-    float m_planetRadiusKm;// = 6371;
-    float m_cloudSlabDistanceAboveSeaLevelKm;// = 1.5;
-    float m_cloudSlabThicknessKm;// = 3.5;
 
     [[pad_to(16)]]
     float4 m_sunColorAndIntensity; //rgb is color. alpha is intensity factor.
@@ -99,55 +67,15 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     [[pad_to(16)]]
     float3 m_multipleScatteringABC;
 
-    // Weather Data modulators
-    [[pad_to(16)]]
-    float m_weatherMapSizeKm;// = 60;
-    // 1 - карта погоды задана, 0 - вместо неё белая текстура.
-    float m_weatherMapInfluence;
-    float m_windSpeedKmPerSec; // Km/sec
-    float3 m_windDirection;
-    // Floating origin: накопленный сдвиг координат уровня относительно
-    // мировых (ENU) координат, км. Шум облаков берут от координат уровня
-    // минус этот сдвиг.
-    float3 m_worldOriginOffsetKm;
-    // Pushes the top of the clouds along the wind direction by this
-    // distance. Useful for dramatic/artistic effects.
-    float m_cloudTopOffsetKm;
-    // Во сколько раз сужен переход плотности на краю облака.
-    float m_cloudEdgeSharpness;
-    // Пасмурный режим: балл начала затягивания просветов дымкой и степень
-    // кривой нарастания. 1 - линейная рампа.
-    float m_overcastStartOktas;
-    float m_overcastCurve;
-
     // Свет неба из гема SkyAtmosphere: x, y - радиусы внутренней и
     // внешней сфер атмосферы (км), z - 1, когда проход нашёл LUT неба
     // и трансмиссии, w - усиление ambient, взятого из яркости неба.
     [[pad_to(16)]]
     float4 m_skyLightParams;
 
-    // Контраст пятен пасмурности: усиление модуляции толщины и плотности
-    // при высоком балле. 1 - без усиления.
-    float m_overcastPatchContrast;
-    // Волнистость верхней поверхности пелены при высоком балле.
-    float m_overcastRelief;
     // Серебряная кайма: усиление узкой доли фазы к солнцу и её ширина.
     float m_silverLiningIntensity;
     float m_silverLiningSpread;
-
-    // Слои типов облаков. Layer: x - основание, y - толщина (доли толщины
-    // слоя облаков), z - покрытие (0 - слой выключен), w - плотность.
-    // Shape: x - разброс вершин, y - амплитуда рельефа основания (доля
-    // толщины слоя облаков), z - рельеф основания 0..1.
-    [[pad_to(16)]]
-    float4 m_stratusLayer;
-    float4 m_stratusShape;
-    float4 m_stratocumulusLayer;
-    float4 m_stratocumulusShape;
-    float4 m_cumulusLayer;
-    float4 m_cumulusShape;
-    float4 m_altocumulusLayer;
-    float4 m_altocumulusShape;
 
     Texture2D<float2> m_depthStencilTexture;
     Sampler ClampPointSampler
@@ -158,22 +86,6 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         AddressU = Clamp;
         AddressV = Clamp;
         AddressW = Clamp;
-    };
-
-    Texture3D<float4> m_lowFreqNoiseTexture;
-    Texture3D<float4> m_highFreqNoiseTexture;
-
-    // Карта погоды. R: покрытие (0.5 - балл слоя), B: доля толщины слоя,
-    // A: плотность (0.5 - плотность слоя).
-    Texture2D<float4> m_weatherMap;
-    Sampler WrapLinearSampler
-    {
-        MinFilter = Linear;
-        MagFilter = Linear;
-        MipFilter = Linear;
-        AddressU = Wrap;
-        AddressV = Wrap;
-        AddressW = Wrap;
     };
 
     // LUT гема SkyAtmosphere: средняя яркость неба даёт ambient облаков,
@@ -191,60 +103,47 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         AddressW = Clamp;
     };
 
+    // Воксельный объём плотности дальше 10 км. Его строит проход
+    // CloudVolumeBuildPass: воксель хранит среднюю плотность внутри себя.
+    Texture3D<float> m_densityVolume;
+    // По горизонтали решётка замкнута: окно каскада идёт по кругу текстуры,
+    // и столбец, ушедший назад, перезаписывают входящим спереди.
+    Sampler VolumeLinearSampler
+    {
+        MinFilter = Linear;
+        MagFilter = Linear;
+        MipFilter = Point;
+        AddressU = Wrap;
+        AddressV = Wrap;
+        AddressW = Clamp;
+    };
+
+    // Каскад i: x, y - номер клетки левого нижнего угла окна в системе
+    // воздуха, z - воксель, км.
+    [[pad_to(16)]]
+    float4 m_cascadeWindow[4];
+    // x - смещение слоёв каскада в общей текстуре, y - число слоёв,
+    // z - нижняя граница по высоте, км, w - воксель по высоте, км.
+    float4 m_cascadeLayout[4];
+
+    // Отладочный режим: 1 - максимальная плотность объёма вдоль луча
+    // вместо цвета облака.
+    uint m_debugMode;
+
+    // 0 - марш всюду считает шум, как до объёма; 1 - дальше 10 км читает
+    // объём. Переключатель нужен для сравнения на одной сцене.
+    uint m_volumeEnabled;
+
     // We write to only one of these two textures every other frame.
     RWTexture2D<float4> m_cloudscapeOut[2];
 
     // Один сэмпл на блок 2x2 (CloudBlockSize).
     RWTexture2D<uint4> m_cloudTraceOut;
 
-    uint GetOutputTextureIndex()
-    {
-        // FIXME: For now always texture 0 until we add reprojection pass.
-        return 0;
-    }
-
-    //bool IsRayMarchedPixel(uint2 pixelLoc)
-    //{
-    //    // 1280 x 720
-    //    // 1280 / 4 = 320
-    //    // 720 / 4 = 180
-//
-    //    // 323 x 72
-    //    // 323 / 4 = 80.75
-    //    //    80 * 4 = 320. ModX = 3
-    //    // 72 / 4 = 18
-    //    //    18 * 4 = 72. ModY = 0
-    //    // pixelIndex4x4 = ModY * 4 + ModX = 0 * 4 + 3 = 3
-//
-    //    // 323 x 74
-    //    // 323 / 4 = 80.75
-    //    //    80 * 4 = 320  . ModX = 3
-    //    // 74 / 4 = 18.5
-    //    //    18 * 4 = 72. ModY = 2
-    //    // pixelIndex4x4 = ModY * 4 + ModX = 2 * 4 + 3 = 11
-//
-    //    //     320, 321, 322, 323
-    //    //  72   0    1    2    3
-    //    //  73   4    5    6    7
-    //    //  74   8    9   10   11
-    //    //  75  12   13   14   15  
-//
-    //    const uint blockX = pixelLoc.x >> 2;
-    //    const uint modX = pixelLoc.x - (blockX * 4);
-    //    const uint blockY = pixelLoc.y >> 2;
-    //    const uint modY = pixelLoc.y - (blockY * 4);
-//
-    //    const uint pixelIndex4x4 = modY * 4 + modX;
-    //    const uint transformedPixelIndex4x4 = GetTransformed4x4PixelIndex(m_pixelIndex4x4);
-    //    
-    //    return pixelIndex4x4 == transformedPixelIndex4x4;
-    //}
-
     // This helper function calculates the corresponding
     // XY location within a 4x4 block of pixels.
     uint2 GetPixelBlockXY()
     {
-
         const uint pixelIndex4x4 = GetTransformed4x4PixelIndex(m_pixelIndex4x4);
         const uint rowIdx = pixelIndex4x4 >> 2;
         const uint colIdx = pixelIndex4x4 - (rowIdx << 2);
@@ -423,38 +322,6 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         return m_sCoef * lerp(litAmbient * 0.5, litAmbient, saturate(heightFraction));
     }
 
-    float4 GetWeatherData(float3 worldPosKm)
-    {
-        const float halfWorldSizeKm = m_weatherMapSizeKm * 0.5;
-        const float2 uv = float2(1.0 + (worldPosKm.x - halfWorldSizeKm) / m_weatherMapSizeKm,
-                                 1.0 + (worldPosKm.y - halfWorldSizeKm) / m_weatherMapSizeKm);
-        return PassSrg::m_weatherMap.SampleLevel(PassSrg::WrapLinearSampler, uv, 0);
-    }
-
-    // Returns a value between 0 and 1 of the height of the point within
-    // the cloud slab thichness.
-    float GetHeightFraction(float3 worldPosKm)
-    {
-        // This function assumes the center of the world is 0, 0, 0 (sphere center)
-        const float innerSphereRadiusKm = m_planetRadiusKm + m_cloudSlabDistanceAboveSeaLevelKm;
-        const float outerSphereRadiusKm = innerSphereRadiusKm + m_cloudSlabThicknessKm;
-        return (length(worldPosKm /*- sphereCenter*/) - innerSphereRadiusKm) / (outerSphereRadiusKm - innerSphereRadiusKm);
-    }
-
-    // Returns a modified version of worldPosKm that considers wind effects.
-    float3 ApplyWindEffect(float3 worldPosKm, float heightFraction)
-    {
-        // Skew in wind direction.
-        worldPosKm += heightFraction * m_windDirection * m_cloudTopOffsetKm;
-        
-        // Animate clouds in wind direction with a small bias upwards.
-        const float deltaTime = SceneSrg::m_time;// - SceneSrg::m_prevTime;
-        const float3 windDirection = m_windDirection + float3(0, 0.0, 0.1);
-        worldPosKm += windDirection * deltaTime * m_windSpeedKmPerSec;
-
-        return worldPosKm;
-    }
-
     // Should be called once per pixel.
     float CalcHenyeyGreenstein(float3 viewDirection, float g)
     {
@@ -473,7 +340,6 @@ ShaderResourceGroup PassSrg : SRG_PerPass
         const float henyeyGreenstein = (1 - g2) / (denom * denom * sqrt(denom)) * INV_4PI;
         return  henyeyGreenstein;
     }
-
 
     // excentricityAttenuationOctave is the value of c^i, where i is the octave number 
     // as described in the multiscattering approximation per Magnus Wrenninge, et al in
@@ -497,420 +363,64 @@ ShaderResourceGroup PassSrg : SRG_PerPass
 }
 
 
-// Utility function that maps a value from one range to another.
-// From GPU Pro 7. Chapter 4
-static float Remap(float value, float oldMin, float oldMax, float newMin, float newMax)
+// ---- Воксельный объём плотности ----
+
+// Каскады: 512 клеток по горизонтали, воксель удваивается от каскада к
+// каскаду. Каскад 0 читают на 10-20 км от камеры, каскад 3 - на 80-160 км.
+static const int VolumeCascadeCount = 4;
+static const float VolumeGridSize = 512.0;
+static const float VolumeSliceCount = 120.0;
+// Полоса смешения процедурной плотности с объёмом, км.
+static const float VolumeNearBlendStartKm = 8.0;
+static const float VolumeNearBlendEndKm = 10.0;
+// Нижняя граница полосы первого каскада, км. Границы полос растут вдвое.
+static const float VolumeFirstBandKm = 10.0;
+
+int VolumeCascadeForDistance(float distanceKm)
 {
-    return (((value - oldMin) / (oldMax - oldMin)) * (newMax - newMin)) + newMin;
+    return clamp(int(floor(log2(max(distanceKm, 0.001) / VolumeFirstBandKm))), 0, VolumeCascadeCount - 1);
 }
 
-
-// Отсчёты шумов в точке, общие для всех типов облаков.
-struct CloudNoiseSample
+float VolumeVoxelKm(int cascade)
 {
-    float m_shape;
-    float m_topNoise;
-    // Шум клубов основания 0..1; 1 - клуб свисает до нижней границы слоя.
-    float m_relief;
-    float m_detailFBM;
-    // Сила эрозии детальным шумом; 0, если детальный шум не берут.
-    float m_detailStrength;
-    float m_weatherHeight;
-};
-
-// Постоянные характера типа облака.
-struct CloudTypeCharacter
-{
-    // Доля, на которую шум формы заменяют единицей: при большой доле
-    // слой сплошной, с редкими разрывами.
-    float m_noiseFlatten;
-    // Доля высоты облака, с которой начинается спад формы к вершине.
-    float m_topRampStart;
-    // Степень спада к вершине: при большой степени облако держит ширину
-    // почти до вершины (башня кучевого облака), при 2 сужается куполом.
-    float m_topExponent;
-    // Плотность у основания относительно плотности вершины.
-    float m_baseDensity;
-    // Шум пятен 0..1 и его вклад в покрытие: пятна разносят слои типов
-    // по разным участкам неба.
-    float m_patchNoise;
-    float m_patchContrast;
-    // Порог покрытия для доли неба под облаками 0, 0.05, 0.25, 0.5 (Lo)
-    // и 0.75, 0.9, 1 (Hi). Доля неба от порога растёт по крутой
-    // S-кривой; узлы сняты замером доли кадра под облаками при взгляде
-    // сверху вниз.
-    float4 m_coverageKnotsLo;
-    float3 m_coverageKnotsHi;
-    // 1 - слоистый род: от 7 до 8 октов слой переходит в сплошную пелену
-    // без разрывов. 0 - кучевой род, разрывы остаются при любом балле.
-    float m_overcast;
-};
-
-// Порог покрытия, при котором облака закрывают долю неба @fraction.
-float CoverageForFraction(float fraction, CloudTypeCharacter character)
-{
-    const float4 lo = character.m_coverageKnotsLo;
-    const float3 hi = character.m_coverageKnotsHi;
-    if (fraction < 0.05) return lerp(lo.x, lo.y, fraction / 0.05);
-    if (fraction < 0.25) return lerp(lo.y, lo.z, (fraction - 0.05) / 0.2);
-    if (fraction < 0.5) return lerp(lo.z, lo.w, (fraction - 0.25) / 0.25);
-    if (fraction < 0.75) return lerp(lo.w, hi.x, (fraction - 0.5) / 0.25);
-    if (fraction < 0.9) return lerp(hi.x, hi.y, (fraction - 0.75) / 0.15);
-    return lerp(hi.y, hi.z, saturate((fraction - 0.9) / 0.1));
+    return PassSrg::m_cascadeWindow[cascade].z;
 }
 
-// @param layer x - основание, y - толщина, z - покрытие, w - плотность.
-// @param shape x - разброс вершин, y - амплитуда рельефа основания,
-//        z - рельеф основания 0..1.
-float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudTypeCharacter character, CloudNoiseSample noise)
+// Плотность одного каскада в точке. Клетку решётки считают в системе
+// воздуха: поле облаков неподвижно в ней, поэтому содержимое вокселя
+// не стареет от ветра.
+float SampleVolumeCascade(int cascade, float3 worldPosKm)
 {
-    const float base = layer.x;
-    const float thickness = layer.y;
-    if (layer.z <= 0.0 || heightFraction < base || heightFraction > base + thickness)
-    {
-        return 0.0;
-    }
-    const float cover = layer.z;
-
-    // Клубы основания свисают вниз до основания слоя; между клубами
-    // основание поднято на амплитуду рельефа. Так низ облака при подлёте
-    // имеет вертикальный рельеф, а не плоский срез.
-    const float baseLocal = base + shape.y * (1.0 - noise.m_relief);
-    // Длинный подъём формы у основания вместе с порогом покрытия округляет
-    // низ: где шум формы сильнее, облако опускается ниже.
-    const float rampLength = thickness * lerp(0.04, 0.25, shape.z);
-
-    // Рампу заволакивания считают до вершины: ползунок Overcast Relief
-    // поднимает разброс высоты вершин именно у пелены.
-    const float rampStart = PassSrg::m_overcastStartOktas / 8.0;
-    const float overcast = character.m_overcast *
-        pow(saturate((cover - rampStart) / max(1.0 - rampStart, 0.001)), max(PassSrg::m_overcastCurve, 0.05));
-
-    // Волнистость верха: у пелены разброс вершин задаёт ползунок, если
-    // он больше разброса самого слоя.
-    const float reliefAmount = max(shape.x, PassSrg::m_overcastRelief * overcast);
-    const float topScale = lerp(1.0, lerp(0.25, 1.0, saturate(Remap(noise.m_topNoise, 0.3, 0.8, 0.0, 1.0))), reliefAmount);
-    const float topLocal = max(base + thickness * noise.m_weatherHeight * topScale, baseLocal + rampLength + 0.01);
-    const float bottomRamp = saturate((heightFraction - baseLocal) / rampLength);
-    const float topRamp = saturate(Remap(heightFraction, lerp(baseLocal, topLocal, character.m_topRampStart), topLocal, 0.0, 1.0));
-    const float shapeAltering = bottomRamp * (1.0 - pow(topRamp, character.m_topExponent));
-    if (shapeAltering <= 0.0)
-    {
-        return 0.0;
-    }
-
-    // Шум пятен слабее при большом балле: при 8 октах разрывов в слое
-    // нет. Карта погоды задаёт пятна полностью.
-    const float patchContrast = lerp(character.m_patchContrast * (1.0 - cover * cover), 1.0, PassSrg::m_weatherMapInfluence);
-    // Пятна меняют долю неба, а не порог: порог по доле растёт круто, и
-    // пятно на пороге давало бы скачок от ясного неба к сплошному слою.
-    // Рампу заволакивания задаёт пилот: балл начала и степень кривой.
-    // Долю неба рампа доводит до 1: карта погоды и пятна к 8 октам
-    // просветов не оставляют, а точные узлы порога дают плавный рост доли
-    // неба между баллами.
-    const float fraction = lerp(saturate(cover * lerp(1.0, 2.0 * character.m_patchNoise, patchContrast)), 1.0, overcast);
-    if (fraction <= 0.0)
-    {
-        return 0.0;
-    }
-    const float coverage = CoverageForFraction(fraction, character);
-    const float shapeNoise = lerp(noise.m_shape, 1.0, character.m_noiseFlatten);
-    float result = saturate(Remap(shapeNoise * shapeAltering, 1.0 - coverage, 1.0, 0.0, 1.0));
-
-    // Высоту внутри облака считают от основания слоя, а не от клуба:
-    // иначе профиль плотности рвётся на верхней границе рельефа.
-    const float h = saturate((heightFraction - base) / max(topLocal - base, 1e-3));
-    if (noise.m_detailStrength > 0.0)
-    {
-        // У основания эрозия сильнее: низ облака рыхлый, с клочьями.
-        // Ближе к вершине деталь даёт клубы (Haggstrom 2018).
-        const float baseFluff = 1.0 + 1.5 * shape.z * (1.0 - saturate(h * 4.0));
-        const float erosion = (1.0 - 0.7 * overcast) * noise.m_detailStrength * exp(-coverage * 0.75) * baseFluff * lerp(noise.m_detailFBM, 1.0 - noise.m_detailFBM, h);
-        result = saturate(Remap(result, erosion, 1.0, 0.0, 1.0));
-    }
-
-    // Плотность после Remap растёт от края линейно по значению шума, а шум
-    // меняется медленно: полупрозрачный край выходит шириной в сотни
-    // метров. Множитель m_cloudEdgeSharpness сужает переход.
-    const float densityProfile = lerp(lerp(character.m_baseDensity, 1.0, overcast), 1.0, saturate(h * 2.0));
-    return saturate(result * max(PassSrg::m_cloudEdgeSharpness, 1.0)) * densityProfile * layer.w;
+    const float4 window = PassSrg::m_cascadeWindow[cascade];
+    const float4 layout = PassSrg::m_cascadeLayout[cascade];
+    const float2 cell = (worldPosKm.xy - PassSrg::m_windOffsetKm.xy) / window.z;
+    const float heightKm = length(worldPosKm) - PassSrg::m_planetRadiusKm;
+    // У краёв диапазона высот сэмпл стоит в центре крайнего слоя и не
+    // мешается с соседним каскадом.
+    const float slice = clamp((heightKm - layout.z) / layout.w, 0.5, max(layout.y - 0.5, 0.5));
+    const float3 uvw = float3(cell / VolumeGridSize, (layout.x + slice) / VolumeSliceCount);
+    return PassSrg::m_densityVolume.SampleLevel(PassSrg::VolumeLinearSampler, uvw, 0).r;
 }
 
-// @param heightFraction A value between 0.0 and 1.0. 0.0 means that @worldPosKm is exactly touching the
-//        inner sphere of the cloud slab, and 1.0 means that @worldPosKm is touching the outer sphere of the
-//        cloud slab.
-float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise)
+float SampleVolumeDensity(float3 worldPosKm, float distanceKm)
 {
-    if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
+    const int cascade = VolumeCascadeForDistance(distanceKm);
+    float density = SampleVolumeCascade(cascade, worldPosKm);
+    // Окно каскада кончается на границе полосы. В полосе смешения перед
+    // границей плотность переходят к следующему каскаду, а у последнего
+    // каскада - к нулю: смена вокселя не читается кольцом.
+    const float reachKm = VolumeFirstBandKm * exp2(float(cascade + 1));
+    const float blend = smoothstep(0.8 * reachKm, reachKm, distanceKm);
+    if (blend > 0.0)
     {
-        return 0.0;
+        const float nextDensity = (cascade < VolumeCascadeCount - 1)
+            ? SampleVolumeCascade(cascade + 1, worldPosKm)
+            : 0.0;
+        density = lerp(density, nextDensity, blend);
     }
-
-    // Плотность слоя отлична от нуля только в полосе слоя по высоте
-    // (EvaluateCloudType). Вне всех полос шум не сэмплируют: пустые
-    // пробы марша и все шесть проб света на шаг идут без отсчётов текстур.
-    {
-        const float4 stratusLayer = PassSrg::m_stratusLayer;
-        const float4 stratocumulusLayer = PassSrg::m_stratocumulusLayer;
-        const float4 cumulusLayer = PassSrg::m_cumulusLayer;
-        const float4 altocumulusLayer = PassSrg::m_altocumulusLayer;
-        const bool insideAnyLayer =
-            (stratusLayer.z > 0.0 && heightFraction >= stratusLayer.x && heightFraction <= stratusLayer.x + stratusLayer.y) ||
-            (stratocumulusLayer.z > 0.0 && heightFraction >= stratocumulusLayer.x && heightFraction <= stratocumulusLayer.x + stratocumulusLayer.y) ||
-            (cumulusLayer.z > 0.0 && heightFraction >= cumulusLayer.x && heightFraction <= cumulusLayer.x + cumulusLayer.y) ||
-            (altocumulusLayer.z > 0.0 && heightFraction >= altocumulusLayer.x && heightFraction <= altocumulusLayer.x + altocumulusLayer.y);
-        if (!insideAnyLayer)
-        {
-            return 0.0;
-        }
-    }
-
-    worldPosKm = PassSrg::ApplyWindEffect(worldPosKm, heightFraction);
-
-    // This is very important when sampling the Texture3D. Even though
-    // we have a WRAP sampler, we should not use the @worldPosKm directly
-    // because we endup sampling from very "distant" points within the Texture3D.
-    // We need to normalize/scale the @worldPosKm into numbers closer to 0.0 and 1.0
-    // for nicer/smoother sampling of the Texture3D.
-    const float3 uvw = worldPosKm * uvwScale;
-
-    const float4 lowFreqNoises = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, uvw, mipLevel);
-    const float lowFreqFBM = lowFreqNoises.g * 0.625
-                     + lowFreqNoises.b * 0.25
-                     + lowFreqNoises.a * 0.125;
-
-    // Толщину и плотность пелены задаёт погода: карта погоды или, без
-    // карты, крупный 2D шум из той же текстуры. Ячейка около 110 км -
-    // масштаб мезомасштабной изменчивости настоящей пасмурности: пелена
-    // то толще, то тоньше, и свет солнца рассеивается по-разному.
-    // Покрытие шум не трогает: им управляет балл слоя.
-    float4 weatherData;
-    if (PassSrg::m_weatherMapInfluence > 0.0)
-    {
-        weatherData = PassSrg::GetWeatherData(worldPosKm);
-    }
-    else
-    {
-        static const float WeatherNoiseScalePerKm = 1.0 / 110.0;
-        const float2 weatherUv = worldPosKm.xy * WeatherNoiseScalePerKm;
-        const float thicknessNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-            float3(weatherUv, 0.53), 3.0).g;
-        const float densityNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-            float3(weatherUv * 2.7 + float2(0.41, 0.77), 0.19), 3.0).r;
-        weatherData = float4(
-            0.5,
-            0.5,
-            saturate(0.7 + 0.6 * thicknessNoise),
-            saturate(0.5 + 0.45 * (densityNoise - 0.5)));
-    }
-
-    // Пятна пасмурности: при высоком балле модуляцию толщины и плотности
-    // усиливают. Оптическая толща колонны меняется, и пелена с земли идёт
-    // пятнами от тёмно-серых плотных участков к светлым тонким.
-    {
-        const float stratiformCover = max(PassSrg::m_stratusLayer.z, PassSrg::m_stratocumulusLayer.z);
-        const float patchRampStart = PassSrg::m_overcastStartOktas / 8.0;
-        const float overcastAll = saturate((stratiformCover - patchRampStart) / max(1.0 - patchRampStart, 0.001));
-        const float contrast = lerp(1.0, max(PassSrg::m_overcastPatchContrast, 0.0), overcastAll);
-        // Центр модуляции: у карты погоды номинал доли 0.5, у шума -
-        // множитель 1.0.
-        const float thicknessCenter = lerp(1.0, 0.5, PassSrg::m_weatherMapInfluence);
-        weatherData.b = saturate(thicknessCenter + (weatherData.b - thicknessCenter) * contrast);
-        weatherData.a = saturate(0.5 + (weatherData.a - 0.5) * contrast);
-    }
-
-    CloudNoiseSample noise;
-    noise.m_shape = Remap(lowFreqNoises.r, lowFreqFBM - 1.0, 1.0, 0.0, 1.0);
-    noise.m_weatherHeight = weatherData.b;
-
-    // Вершины опускают по 2D шуму Уорли с ячейкой около 16 км: у соседних
-    // облаков разная высота, и верх слоя не выглядит ровным срезом.
-    static const float TopNoiseScalePerKm = 1.0 / 16.0;
-    noise.m_topNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-        float3(worldPosKm.xy * TopNoiseScalePerKm, 0.37), 2.0).g;
-
-    // Пятна типов облаков: 2D шум с ячейкой около 40 км, свой канал на
-    // каждый тип.
-    static const float PatchNoiseScalePerKm = 1.0 / 40.0;
-    // Шум пятен - разность двух отсчётов одного шума: у разности среднее
-    // ровно 0.5, и пятна не меняют средний балл слоя.
-    const float2 patchUv = worldPosKm.xy * PatchNoiseScalePerKm;
-    const float3 patchA = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, float3(patchUv, 0.71), 3.0).rbg;
-    const float3 patchB = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, float3(patchUv + float2(0.37, 0.61), 0.29), 3.0).rbg;
-    float4 patchNoise = saturate(0.5 + 1.5 * float4(patchA - patchB, patchA.r - patchA.g));
-    patchNoise = lerp(patchNoise, weatherData.rrrr, PassSrg::m_weatherMapInfluence);
-
-    // Шум клубов основания берут только у оснований слоев и только для
-    // полных отсчётов: выше основания он не влияет на форму, а отсчёты
-    // света 6 на каждый шаг марша. Без шума основание
-    // лежит на нижней границе слоя, и пропуск пустого воздуха не
-    // проскакивает облако.
-    noise.m_relief = 1.0;
-    const bool nearBase = sampleHighFreqNoise && (
-        (PassSrg::m_stratusLayer.z > 0.0 && heightFraction < PassSrg::m_stratusLayer.x + PassSrg::m_stratusShape.y + 0.25 * PassSrg::m_stratusLayer.y) ||
-        (PassSrg::m_stratocumulusLayer.z > 0.0 && heightFraction < PassSrg::m_stratocumulusLayer.x + PassSrg::m_stratocumulusShape.y + 0.25 * PassSrg::m_stratocumulusLayer.y) ||
-        (PassSrg::m_cumulusLayer.z > 0.0 && heightFraction < PassSrg::m_cumulusLayer.x + PassSrg::m_cumulusShape.y + 0.25 * PassSrg::m_cumulusLayer.y) ||
-        (PassSrg::m_altocumulusLayer.z > 0.0 && heightFraction < PassSrg::m_altocumulusLayer.x + PassSrg::m_altocumulusShape.y + 0.25 * PassSrg::m_altocumulusLayer.y));
-    if (nearBase)
-    {
-        // Частота в 1.5 раза выше формы даёт клубы шириной около километра.
-        // Вклад FBM формы разносит высоту основания соседних облаков.
-        static const float ReliefFrequencyScale = 1.5;
-        const float reliefMipLevel = mipLevel + 1.6 * saturate(mipLevel);
-        const float reliefWorley = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-            uvw * ReliefFrequencyScale, reliefMipLevel).g;
-        noise.m_relief = saturate((0.7 * reliefWorley + 0.3 * lowFreqFBM - 0.3) * 2.0);
-    }
-
-    noise.m_detailFBM = 0.0;
-    noise.m_detailStrength = 0.0;
-    if (sampleHighFreqNoise)
-    {
-        // FIXME: We sample "gba" instead of "rgba" because "r" channel contains perlin worley noise, and we only
-        // need the worley noise.
-        // Детальный шум берут с частотой в 3 раза выше формы и сдвигают
-        // каналами низкочастотного шума: сдвиг заменяет curl-шум и ломает
-        // повтор детали вдоль границы облака.
-        static const float DetailFrequencyScale = 3.0;
-        static const float DetailDistortion = 0.15;
-        const float3 detailUvw = uvw * DetailFrequencyScale + (lowFreqNoises.gba - 0.5) * DetailDistortion;
-        // Частота в 3 раза выше требует мип на log2(3) = 1.6 выше, иначе
-        // вдали шум даёт зерно. Вблизи камеры мип 0 сохраняет деталь.
-        const float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel);
-        const float3 highFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, detailUvw, detailMipLevel).gba;
-        noise.m_detailFBM = highFreqNoise.r * 0.625
-                     + highFreqNoise.g * 0.25
-                     + highFreqNoise.b * 0.125;
-        // Per Haggstrom: The entire influence of the detail noise is reduced to be maximum 0.35,
-        // with exp(−gc×0.75) the influence is reduced with the coverage (see EvaluateCloudType).
-        // Деталь мельче пикселя на дальних облаках только шумит, поэтому
-        // её влияние убывает до нуля к половине максимального мипа.
-        const float detailFade = saturate(1.0 - mipLevel / max(0.5 * float(PassSrg::m_maxMipLevels - 1), 1.0));
-        noise.m_detailStrength = detailFade * 0.35;
-    }
-
-    // Высокослоистые кучевые: элементы мельче кучевых примерно в восемь
-    // раз, около 450-500 м. По атласу WMO видимая ширина элемента Ac
-    // равна 1-5 градусам: с земли при базе 3 км это 50-300 м, с большой
-    // дистанции элементы сливаются в ряды. Шум Уорли на одной частоте
-    // даёт решётку с постоянным шагом, поэтому домен формы искажают
-    // дважды: медленный сдвиг канавами базового шума рвёт ряды на
-    // кластеры, а сдвиг канавами отсчёта на НЕСОИЗМЕРИМОЙ частоте
-    // джиттерит элементы порознь. Сдвиг семенем той же частоты
-    // раскидывал элементы парами и давал шахматный узор. Мип поднимают
-    // на log2 частоты, иначе мелкие элементы шумят вдали.
-    CloudNoiseSample acNoise = noise;
-    // Отсчёты Ac берут только в полосе Ac: вне полосы плотность Ac равна
-    // нулю, а на каждый отсчёт уходило два-четыре сэмпла текстуры.
-    const float4 altocumulusLayerBand = PassSrg::m_altocumulusLayer;
-    if (altocumulusLayerBand.z > 0.0
-        && heightFraction >= altocumulusLayerBand.x
-        && heightFraction <= altocumulusLayerBand.x + altocumulusLayerBand.y)
-    {
-        static const float AcFrequencyScale = 8.0;
-        static const float AcDetailFrequencyScale = AcFrequencyScale * 1.5;
-        static const float AcWarpFrequencyScale = 13.0;
-        // Сид джиттера берут только в полных отсчётах: отсчёты света
-        // идут по шесть на каждый шаг марша, и точное положение
-        // элемента для окклюзии не нужно - там хватает медленного
-        // искажения базового шума.
-        float3 acUvw = uvw * AcFrequencyScale + (lowFreqNoises.gba - 0.5) * 0.35;
-        if (sampleHighFreqNoise)
-        {
-            const float4 acSeed = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-                uvw * AcWarpFrequencyScale, mipLevel + 3.7 * saturate(mipLevel));
-            acUvw += (acSeed.gba - 0.5) * 0.4;
-        }
-        const float4 acLowFreqNoises = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-            acUvw, mipLevel + 3.0 * saturate(mipLevel));
-        const float acLowFreqFBM = acLowFreqNoises.g * 0.625
-                         + acLowFreqNoises.b * 0.25
-                         + acLowFreqNoises.a * 0.125;
-        acNoise.m_shape = Remap(acLowFreqNoises.r, acLowFreqFBM - 1.0, 1.0, 0.0, 1.0);
-        // Вдали мелкую форму Ac сменяет форма базового масштаба: ячейки
-        // в полкилометра на высоких мипах читаются ромбической «вафлей»
-        // у горизонта, а облака дальше 20-30 км и впрямь теряют чёткость.
-        acNoise.m_shape = lerp(acNoise.m_shape, noise.m_shape, saturate(mipLevel / 3.0));
-        // Вершины, их высота и клубы основания - по шуму частоты
-        // элемента: соседние барашки разной высоты, изнанка слоя
-        // бугристая. На дистанции переопределения гаснут: на высоких
-        // мипах мелкий рельеф превращается в муар и дуги, и далёкая
-        // изнанка возвращается к общему рельефу слоёв.
-        const float acDetailFade = saturate(1.0 - mipLevel / 3.0);
-        acNoise.m_topNoise = lerp(noise.m_topNoise, acLowFreqNoises.b, 0.6 * acDetailFade);
-        acNoise.m_weatherHeight = lerp(noise.m_weatherHeight, acLowFreqNoises.b, 0.7 * acDetailFade);
-        acNoise.m_relief = lerp(noise.m_relief, saturate((0.7 * acLowFreqNoises.g + 0.3 * acLowFreqFBM - 0.3) * 2.0), 0.6 * acDetailFade);
-
-        acNoise.m_detailFBM = 0.0;
-        if (sampleHighFreqNoise)
-        {
-            const float3 acDetailUvw = uvw * AcDetailFrequencyScale + (acLowFreqNoises.gba - 0.5) * 0.15;
-            const float3 acHighFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
-                acDetailUvw, mipLevel + 3.6 * saturate(mipLevel)).gba;
-            acNoise.m_detailFBM = acHighFreqNoise.r * 0.625
-                          + acHighFreqNoise.g * 0.25
-                          + acHighFreqNoise.b * 0.125;
-        }
-    }
-
-    CloudTypeCharacter stratus;
-    stratus.m_noiseFlatten = 0.6;
-    stratus.m_topRampStart = 0.5;
-    stratus.m_topExponent = 2.0;
-    stratus.m_baseDensity = 0.8;
-    stratus.m_patchNoise = patchNoise.x;
-    stratus.m_patchContrast = 0.5;
-    stratus.m_coverageKnotsLo = float4(0.05, 0.131, 0.145, 0.154);
-    stratus.m_coverageKnotsHi = float3(0.164, 0.173, 0.25);
-    stratus.m_overcast = 1.0;
-
-    CloudTypeCharacter stratocumulus;
-    stratocumulus.m_noiseFlatten = 0.25;
-    stratocumulus.m_topRampStart = 0.35;
-    stratocumulus.m_topExponent = 2.0;
-    stratocumulus.m_baseDensity = 0.5;
-    stratocumulus.m_patchNoise = patchNoise.y;
-    stratocumulus.m_patchContrast = 0.6;
-    stratocumulus.m_coverageKnotsLo = float4(0.05, 0.23, 0.258, 0.292);
-    stratocumulus.m_coverageKnotsHi = float3(0.317, 0.339, 0.45);
-    stratocumulus.m_overcast = 1.0;
-
-    CloudTypeCharacter cumulus;
-    cumulus.m_noiseFlatten = 0.0;
-    cumulus.m_topRampStart = 0.45;
-    cumulus.m_topExponent = 3.0;
-    cumulus.m_baseDensity = 0.35;
-    cumulus.m_patchNoise = patchNoise.z;
-    cumulus.m_patchContrast = 0.4;
-    cumulus.m_coverageKnotsLo = float4(0.27, 0.318, 0.3567, 0.3846);
-    cumulus.m_coverageKnotsHi = float3(0.4132, 0.4388, 0.51);
-    cumulus.m_overcast = 0.0;
-
-    // Высокослоистые кучевые: элементы одного размера, рядами, с ровной
-    // подошвой. Узлы порога выше слоисто-кучевых: у искажённого мелкого
-    // шума плотнее хвост высоких значений, и порог слоисто-кучевых давил
-    // 7/8 неба при балле 4. Узлы переснимут замером вместе с остальными
-    // родами.
-    CloudTypeCharacter altocumulus;
-    altocumulus.m_noiseFlatten = 0.2;
-    altocumulus.m_topRampStart = 0.35;
-    altocumulus.m_topExponent = 2.0;
-    altocumulus.m_baseDensity = 0.6;
-    altocumulus.m_patchNoise = patchNoise.w;
-    altocumulus.m_patchContrast = 1.0;
-    altocumulus.m_coverageKnotsLo = float4(0.31, 0.36, 0.40, 0.43);
-    altocumulus.m_coverageKnotsHi = float3(0.45, 0.48, 0.55);
-    altocumulus.m_overcast = 1.0;
-
-    // Слои складывают по максимуму: в месте перекрытия слоев плотность
-    // не удваивается.
-    float density = EvaluateCloudType(heightFraction, PassSrg::m_stratusLayer, PassSrg::m_stratusShape, stratus, noise);
-    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_stratocumulusLayer, PassSrg::m_stratocumulusShape, stratocumulus, noise));
-    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_cumulusLayer, PassSrg::m_cumulusShape, cumulus, noise));
-    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_altocumulusLayer, PassSrg::m_altocumulusShape, altocumulus, acNoise));
-
-    return density * weatherData.a * 2.0;
+    return density;
 }
+
 
 // This function is based on three recommendations:
 // 1- From "Oz: The Great and Volumetric"
@@ -923,7 +433,8 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
 // 3- From GPU Pro 7. Real-Time Voumetric Cloudscapes.
 //    a. Use cone sampling of increasing radius.
 //    b. Powder Sugar effect.
-float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3 viewDirection, float3 sunTransmittance)
+float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3 viewDirection, float3 sunTransmittance,
+    float3 cameraPositionKm)
 {
     // REMARK: On an NVDIA 4090 RTX, at 2560x1440 resolution I benchmarked at different
     // light integration steps:
@@ -962,10 +473,10 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     float rayStepSizeKm = stepSizeKm;
     const float3 directionTowardsTheSun = PassSrg::m_directionTowardsTheSun;
 
-	float opticalDepth = 0;
+    float opticalDepth = 0;
     const float eCoef = PassSrg::m_aCoef + PassSrg::m_sCoef;
 
-	// Ray march towards the sun for STEP_COUNT steps, while sampling within a Cone shaped
+    // Ray march towards the sun for STEP_COUNT steps, while sampling within a Cone shaped
     // volume.  
     int distanceMultipler = 1; //Makes sure we sample in increasing step length increments.
     float mipLevel = 0;
@@ -975,31 +486,42 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     // сужают до диска солнца.
     const float sunUpCos = dot(normalize(rayWorldPosKm), directionTowardsTheSun);
     const float coneSpread = lerp(0.005, 0.1, saturate(abs(sunUpCos) * 6.0));
-	for (int stepIdx = 0; stepIdx < NUM_LIGHT_SAMPLES; stepIdx++)
-	{
+    for (int stepIdx = 0; stepIdx < NUM_LIGHT_SAMPLES; stepIdx++)
+    {
 
         const float3 randomDirection = normalize(directionTowardsTheSun + NOISE_KERNEL[stepIdx] * coneSpread);
         const float lightStepDistance = rayStepSizeKm * distanceMultipler;
-		float3 posInConeKm = rayWorldPosKm + randomDirection * lightStepDistance;
+        float3 posInConeKm = rayWorldPosKm + randomDirection * lightStepDistance;
         float heightFraction = PassSrg::GetHeightFraction(posInConeKm);
-		if(heightFraction <= 1.00)
-		{
+        if(heightFraction <= 1.00)
+        {
             // Only if we are inside the cloud formation spherical slab, we'll do calculations. 
-			// Always sample cheaply.
-			// Солнце у горизонта точки светит под подошву. Дешёвый отсчёт
-			// без клубов основания видит ровное плоское дно и гасит этот
-			// свет. Поэтому ближние отсчёты берут полными, с рельефом дна.
-			const bool fullLightSample = sunUpCos < 0.1 && stepIdx < 4;
-			float sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample);
-			if(sampledCloudDensity > 0)
-			{
+            // Always sample cheaply.
+            // Дальше 10 км плотность читают из объёма: отсчёт шума там
+            // стоит восьми выборок текстуры, а объём - одной.
+            const float lightDistanceKm = distance(posInConeKm, cameraPositionKm);
+            float sampledCloudDensity;
+            if (PassSrg::m_volumeEnabled != 0u && lightDistanceKm >= VolumeNearBlendEndKm)
+            {
+                sampledCloudDensity = SampleVolumeCascade(VolumeCascadeForDistance(lightDistanceKm), posInConeKm);
+            }
+            else
+            {
+                // Солнце у горизонта точки светит под подошву. Дешёвый отсчёт
+                // без клубов основания видит ровное плоское дно и гасит этот
+                // свет. Поэтому ближние отсчёты берут полными, с рельефом дна.
+                const bool fullLightSample = sunUpCos < 0.1 && stepIdx < 4;
+                sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample);
+            }
+            if(sampledCloudDensity > 0)
+            {
                 opticalDepth += sampledCloudDensity * lightStepDistance * eCoef;
-			}
-		}
+            }
+        }
 
         distanceMultipler *= 2; // Doubling at each step makes a huge difference.
         mipLevel += 1.0;
-	}
+    }
 
     // Трансмиссия атмосферы: солнце у горизонта тусклее и краснее.
     const float3 sunColor = PassSrg::GetScaledSunColor() * sunTransmittance;
@@ -1074,6 +596,8 @@ struct AtmosphereIntersectionInfo
     // Distance from camera position in the direction of @m_rayDirection
     // that reaches the beginning of the cloud slab (inner sphere).
     float m_distanceFromCameraToInnerSphereKm;
+    // Позиция камеры в системе с центром планеты, км.
+    float3 m_cameraPositionKm;
 };
 
 
@@ -1159,6 +683,7 @@ bool GetCloudSlabIntersections(const float2 pixUV, inout AtmosphereIntersectionI
     intersectionResults.m_rayMarchDistanceKm = tEnd - tStart;
     intersectionResults.m_rayDirection = rayDirection;
     intersectionResults.m_distanceFromCameraToInnerSphereKm = tStart;
+    intersectionResults.m_cameraPositionKm = cameraPositionKm;
     return true;
 }
 
@@ -1193,12 +718,6 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         return result;
     }
 
-    // const bool wasCloudsPixelBlocked = PassSrg::m_prevFrameDepthTexture.SampleLevel(PassSrg::ClampPointSampler, pixUV, 0) != 0.0;
-    // if (isCloudPixelBlocked && wasCloudsPixelBlocked)
-    // {
-    //     return 0.0;
-    // }
-
     // We have now the ray marching data limits... start position, direction,
     // distance, etc.
     const float distanceToInnerSphereKm = interInfo.m_distanceFromCameraToInnerSphereKm;
@@ -1207,16 +726,15 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // сэмплов LUT неба и один сэмпл LUT трансмиссии.
     // Сдвиг floating origin вычитают и здесь: LUT ищут по мировым
     // координатам камеры.
-    float3 skyLightCameraPosKm = (ViewSrg::m_worldPosition * 0.001) - PassSrg::m_worldOriginOffsetKm;
-    skyLightCameraPosKm.z += PassSrg::m_planetRadiusKm;
     float3 skyAmbientLuminance;
     float3 skyAmbientSunDelta;
     float3 sunTransmittance;
-    PassSrg::GetSkyLighting(skyLightCameraPosKm, interInfo.m_rayDirection, skyAmbientLuminance, skyAmbientSunDelta, sunTransmittance);
+    PassSrg::GetSkyLighting(interInfo.m_cameraPositionKm, interInfo.m_rayDirection, skyAmbientLuminance, skyAmbientSunDelta, sunTransmittance);
 
     // Start the RayMarch
     const float rayMarchDistanceKm = interInfo.m_rayMarchDistanceKm;
     const float3 rayDirection = interInfo.m_rayDirection;
+    const float3 cameraPositionKm = interInfo.m_cameraPositionKm;
 
     // The minimum distance to raymarch inside the atmosphere is the atmosphere's thickness.
     // Throughout this thickness we will do minimum PassSrg::m_minRayMarchingSteps samples.
@@ -1229,7 +747,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     const float farStepSizeKm = rayMarchDistanceKm / numSamples;
     const float nearStepSizeKm = min(0.025, farStepSizeKm);
     const float stepGrowthDistanceKm = 10.0;
-    const int maxIterations = 320;
+    // Луч вдоль слоя до края объёма идёт шагом в два вокселя: около 260
+    // отсчётов на 10-160 км.
+    const int maxIterations = 512;
 
     // Длина шага к солнцу не зависит от шага взгляда: иначе облако вблизи
     // камеры получает короткий теневой луч и выглядит пересвеченным.
@@ -1238,7 +758,11 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
     // Сдвиг зависит от номера кадра: история усредняет разные позиции
     // сэмплов, и полосы от сдвига не застывают на экране.
-    const float jitter = GetJitterOffset(pixLoc + 5.588238 * float(PassSrg::m_pixelIndex4x4)) * 0.5 + 0.5;
+    const float jitterNear = GetJitterOffset(pixLoc + 5.588238 * float(PassSrg::m_pixelIndex4x4)) * 0.5 + 0.5;
+    // Дальняя полоса читает объём: плотность там ограничена по частоте, и
+    // сдвиг старта не меняет попадание в облако. Сдвиг оставляют
+    // постоянным по пикселю, чтобы отсчёты не зависели от кадра.
+    const float jitterFar = GetJitterOffset(pixLoc) * 0.5 + 0.5;
     float frontDepthKm = -1.0;
     float depthWeightedSumKm = 0.0;
     float depthWeightSum = 0.0;
@@ -1263,6 +787,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     int zeroDensitySampleCount = 0;
     float t = 0.0;
     float prevT = 0.0;
+    float debugMaxDensity = 0.0;
 
     for (int iteration = 0; iteration < maxIterations && t < rayMarchDistanceKm; iteration++)
     {
@@ -1285,15 +810,46 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             stepSizeKm = min(stepSizeKm, 0.025 + 0.008 * distanceFromCameraKm);
         }
 
+        const bool farBelt = PassSrg::m_volumeEnabled != 0u && distanceFromCameraKm >= VolumeNearBlendEndKm;
+        if (farBelt)
+        {
+            // В дальней полосе плотность ограничена по частоте размером
+            // вокселя: пустой шаг в два вокселя не перескакивает облако, а
+            // шаг внутри облака мельче вокселя ничего не добавляет.
+            const float voxelKm = VolumeVoxelKm(VolumeCascadeForDistance(distanceFromCameraKm));
+            stepSizeKm = isEmptySpace
+                ? max(stepSizeKm, 2.0 * voxelKm)
+                : max(min(stepSizeKm, 0.025 + 0.008 * distanceFromCameraKm), voxelKm);
+        }
+
         // Отсчёт берут внутри сегмента шага со сдвигом от шума.
         // Без сдвига позиции сэмплов совпадают у всех пикселей, и
         // вокруг камеры читаются оболочки шагов марша.
+        const float jitter = farBelt ? jitterFar : jitterNear;
         const float sampleT = t + jitter * stepSizeKm;
 
         const float3 rayWorldPosKm = interInfo.m_rayMarchStartPosKm + rayDirection * sampleT;
         const float heightFraction = PassSrg::GetHeightFraction(rayWorldPosKm);
         const float mipLevel = clamp(log2(max(distanceFromCameraKm * 1000.0 * 0.001 / baseTexelM, 1.0)), 0.0, maxMip);
-        const float sampledCloudDensity = SampleCloudDensity(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace);
+        float sampledCloudDensity;
+        if (farBelt)
+        {
+            sampledCloudDensity = SampleVolumeDensity(rayWorldPosKm, distanceFromCameraKm);
+        }
+        else
+        {
+            sampledCloudDensity = SampleCloudDensity(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace);
+            if (PassSrg::m_volumeEnabled != 0u && distanceFromCameraKm >= VolumeNearBlendStartKm)
+            {
+                const float blend = smoothstep(VolumeNearBlendStartKm, VolumeNearBlendEndKm, distanceFromCameraKm);
+                sampledCloudDensity = lerp(sampledCloudDensity, SampleVolumeDensity(rayWorldPosKm, distanceFromCameraKm), blend);
+            }
+        }
+        if (PassSrg::m_debugMode == 1u && farBelt)
+        {
+            debugMaxDensity = max(debugMaxDensity, SampleVolumeCascade(
+                VolumeCascadeForDistance(distanceFromCameraKm), rayWorldPosKm));
+        }
 
         if (sampledCloudDensity <= 0.0)
         {
@@ -1322,7 +878,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
         const float stepTransmittance = exp(-eCoef * sampledCloudDensity * stepSizeKm);
         const float3 luminance = GetMultiScatteredLuminance(rayWorldPosKm, lightStepSizeKm, rayDirection,
-                PassSrg::GetSunTransmittanceAt(rayWorldPosKm))
+                PassSrg::GetSunTransmittanceAt(rayWorldPosKm), cameraPositionKm)
             + PassSrg::GetAmbientLightColor(heightFraction, skyAmbientLuminance, skyAmbientSunDelta,
                 dot(rayDirection, PassSrg::m_directionTowardsTheSun));
 
@@ -1365,6 +921,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     {
         result.m_frontDepthKm = frontDepthKm;
         result.m_meanDepthKm = depthWeightedSumKm / depthWeightSum;
+    }
+    if (PassSrg::m_debugMode == 1u)
+    {
+        result.m_color = float4(debugMaxDensity.xxx, debugMaxDensity > 0.002 ? 1.0 : 0.0);
     }
     return result;
 

@@ -1,0 +1,540 @@
+/*
+ * Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+#pragma once
+
+// Плотность облаков: параметры погоды, текстуры шума и SampleCloudDensity.
+// Файл включают марш облаков и проход сборки воксельного объёма, поэтому
+// оба прохода считают плотность одной формулой и одними константами.
+
+partial ShaderResourceGroup PassSrg : SRG_PerPass
+{
+    // Used to scale world position XYZ when sampling
+    // the Noise Textures during ray marching.
+    float m_uvwScale; // = 0.25;
+
+    // Number of mip levels available in the low frequency
+    // texture. The low frequency texture is assumed to be larger
+    // than the high frequency noise texture.
+    // typically the low freq texture is 128,128,128
+    // and the high freq is 32,32,32.
+    // When sampling the high frequency texture we subtract 2
+    // from the mip level chosen when sampling the low freq texture.
+    uint m_maxMipLevels;
+
+    // Planetary data
+    [[pad_to(16)]]
+    float m_planetRadiusKm;// = 6371;
+    float m_cloudSlabDistanceAboveSeaLevelKm;// = 1.5;
+    float m_cloudSlabThicknessKm;// = 3.5;
+
+    // Weather Data modulators
+    [[pad_to(16)]]
+    float m_weatherMapSizeKm;// = 60;
+    // 1 - карта погоды задана, 0 - вместо неё белая текстура.
+    float m_weatherMapInfluence;
+    float m_windSpeedKmPerSec; // Km/sec
+    float3 m_windDirection;
+    // Floating origin: накопленный сдвиг координат уровня относительно
+    // мировых (ENU) координат, км. Шум облаков берут от координат уровня
+    // минус этот сдвиг.
+    float3 m_worldOriginOffsetKm;
+    // Pushes the top of the clouds along the wind direction by this
+    // distance. Useful for dramatic/artistic effects.
+    float m_cloudTopOffsetKm;
+    // Во сколько раз сужен переход плотности на краю облака.
+    float m_cloudEdgeSharpness;
+    // Пасмурный режим: балл начала затягивания просветов дымкой и степень
+    // кривой нарастания. 1 - линейная рампа.
+    float m_overcastStartOktas;
+    float m_overcastCurve;
+    // Контраст пятен пасмурности: усиление модуляции толщины и плотности
+    // при высоком балле. 1 - без усиления.
+    float m_overcastPatchContrast;
+    // Волнистость верхней поверхности пелены при высоком балле.
+    float m_overcastRelief;
+    // Сдвиг поля облаков ветром от старта сцены, км. Сдвиг копит CPU и
+    // передаёт константой: решётка воксельного объёма неподвижна в системе
+    // воздуха, а марш и сборка объёма видят одно поле.
+    float3 m_windOffsetKm;
+
+    // Слои типов облаков. Layer: x - основание, y - толщина (доли толщины
+    // слоя облаков), z - покрытие (0 - слой выключен), w - плотность.
+    // Shape: x - разброс вершин, y - амплитуда рельефа основания (доля
+    // толщины слоя облаков), z - рельеф основания 0..1.
+    [[pad_to(16)]]
+    float4 m_stratusLayer;
+    float4 m_stratusShape;
+    float4 m_stratocumulusLayer;
+    float4 m_stratocumulusShape;
+    float4 m_cumulusLayer;
+    float4 m_cumulusShape;
+    float4 m_altocumulusLayer;
+    float4 m_altocumulusShape;
+
+    Texture3D<float4> m_lowFreqNoiseTexture;
+    Texture3D<float4> m_highFreqNoiseTexture;
+
+    // Карта погоды. R: покрытие (0.5 - балл слоя), B: доля толщины слоя,
+    // A: плотность (0.5 - плотность слоя).
+    Texture2D<float4> m_weatherMap;
+    Sampler WrapLinearSampler
+    {
+        MinFilter = Linear;
+        MagFilter = Linear;
+        MipFilter = Linear;
+        AddressU = Wrap;
+        AddressV = Wrap;
+        AddressW = Wrap;
+    };
+
+    float4 GetWeatherData(float3 worldPosKm)
+    {
+        const float halfWorldSizeKm = m_weatherMapSizeKm * 0.5;
+        const float2 uv = float2(1.0 + (worldPosKm.x - halfWorldSizeKm) / m_weatherMapSizeKm,
+                                 1.0 + (worldPosKm.y - halfWorldSizeKm) / m_weatherMapSizeKm);
+        return PassSrg::m_weatherMap.SampleLevel(PassSrg::WrapLinearSampler, uv, 0);
+    }
+
+    // Returns a value between 0 and 1 of the height of the point within
+    // the cloud slab thichness.
+    float GetHeightFraction(float3 worldPosKm)
+    {
+        // This function assumes the center of the world is 0, 0, 0 (sphere center)
+        const float innerSphereRadiusKm = m_planetRadiusKm + m_cloudSlabDistanceAboveSeaLevelKm;
+        const float outerSphereRadiusKm = innerSphereRadiusKm + m_cloudSlabThicknessKm;
+        return (length(worldPosKm /*- sphereCenter*/) - innerSphereRadiusKm) / (outerSphereRadiusKm - innerSphereRadiusKm);
+    }
+
+    // Returns a modified version of worldPosKm that considers wind effects.
+    // Вертикальной составляющей у ветра нет: решётка объёма лежит в системе
+    // воздуха, и воксель хранит плотность на постоянной высоте.
+    float3 ApplyWindEffect(float3 worldPosKm, float heightFraction)
+    {
+        // Skew in wind direction.
+        worldPosKm += heightFraction * m_windDirection * m_cloudTopOffsetKm;
+        worldPosKm += m_windOffsetKm;
+
+        return worldPosKm;
+    }
+}
+
+
+// Utility function that maps a value from one range to another.
+// From GPU Pro 7. Chapter 4
+static float Remap(float value, float oldMin, float oldMax, float newMin, float newMax)
+{
+    return (((value - oldMin) / (oldMax - oldMin)) * (newMax - newMin)) + newMin;
+}
+
+
+// Отсчёты шумов в точке, общие для всех типов облаков.
+struct CloudNoiseSample
+{
+    float m_shape;
+    float m_topNoise;
+    // Шум клубов основания 0..1; 1 - клуб свисает до нижней границы слоя.
+    float m_relief;
+    float m_detailFBM;
+    // Сила эрозии детальным шумом; 0, если детальный шум не берут.
+    float m_detailStrength;
+    float m_weatherHeight;
+};
+
+// Постоянные характера типа облака.
+struct CloudTypeCharacter
+{
+    // Доля, на которую шум формы заменяют единицей: при большой доле
+    // слой сплошной, с редкими разрывами.
+    float m_noiseFlatten;
+    // Доля высоты облака, с которой начинается спад формы к вершине.
+    float m_topRampStart;
+    // Степень спада к вершине: при большой степени облако держит ширину
+    // почти до вершины (башня кучевого облака), при 2 сужается куполом.
+    float m_topExponent;
+    // Плотность у основания относительно плотности вершины.
+    float m_baseDensity;
+    // Шум пятен 0..1 и его вклад в покрытие: пятна разносят слои типов
+    // по разным участкам неба.
+    float m_patchNoise;
+    float m_patchContrast;
+    // Порог покрытия для доли неба под облаками 0, 0.05, 0.25, 0.5 (Lo)
+    // и 0.75, 0.9, 1 (Hi). Доля неба от порога растёт по крутой
+    // S-кривой; узлы сняты замером доли кадра под облаками при взгляде
+    // сверху вниз.
+    float4 m_coverageKnotsLo;
+    float3 m_coverageKnotsHi;
+    // 1 - слоистый род: от 7 до 8 октов слой переходит в сплошную пелену
+    // без разрывов. 0 - кучевой род, разрывы остаются при любом балле.
+    float m_overcast;
+};
+
+// Порог покрытия, при котором облака закрывают долю неба @fraction.
+float CoverageForFraction(float fraction, CloudTypeCharacter character)
+{
+    const float4 lo = character.m_coverageKnotsLo;
+    const float3 hi = character.m_coverageKnotsHi;
+    if (fraction < 0.05) return lerp(lo.x, lo.y, fraction / 0.05);
+    if (fraction < 0.25) return lerp(lo.y, lo.z, (fraction - 0.05) / 0.2);
+    if (fraction < 0.5) return lerp(lo.z, lo.w, (fraction - 0.25) / 0.25);
+    if (fraction < 0.75) return lerp(lo.w, hi.x, (fraction - 0.5) / 0.25);
+    if (fraction < 0.9) return lerp(hi.x, hi.y, (fraction - 0.75) / 0.15);
+    return lerp(hi.y, hi.z, saturate((fraction - 0.9) / 0.1));
+}
+
+// @param layer x - основание, y - толщина, z - покрытие, w - плотность.
+// @param shape x - разброс вершин, y - амплитуда рельефа основания,
+//        z - рельеф основания 0..1.
+float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudTypeCharacter character, CloudNoiseSample noise)
+{
+    const float base = layer.x;
+    const float thickness = layer.y;
+    if (layer.z <= 0.0 || heightFraction < base || heightFraction > base + thickness)
+    {
+        return 0.0;
+    }
+    const float cover = layer.z;
+
+    // Клубы основания свисают вниз до основания слоя; между клубами
+    // основание поднято на амплитуду рельефа. Так низ облака при подлёте
+    // имеет вертикальный рельеф, а не плоский срез.
+    const float baseLocal = base + shape.y * (1.0 - noise.m_relief);
+    // Длинный подъём формы у основания вместе с порогом покрытия округляет
+    // низ: где шум формы сильнее, облако опускается ниже.
+    const float rampLength = thickness * lerp(0.04, 0.25, shape.z);
+
+    // Рампу заволакивания считают до вершины: ползунок Overcast Relief
+    // поднимает разброс высоты вершин именно у пелены.
+    const float rampStart = PassSrg::m_overcastStartOktas / 8.0;
+    const float overcast = character.m_overcast *
+        pow(saturate((cover - rampStart) / max(1.0 - rampStart, 0.001)), max(PassSrg::m_overcastCurve, 0.05));
+
+    // Волнистость верха: у пелены разброс вершин задаёт ползунок, если
+    // он больше разброса самого слоя.
+    const float reliefAmount = max(shape.x, PassSrg::m_overcastRelief * overcast);
+    const float topScale = lerp(1.0, lerp(0.25, 1.0, saturate(Remap(noise.m_topNoise, 0.3, 0.8, 0.0, 1.0))), reliefAmount);
+    const float topLocal = max(base + thickness * noise.m_weatherHeight * topScale, baseLocal + rampLength + 0.01);
+    const float bottomRamp = saturate((heightFraction - baseLocal) / rampLength);
+    const float topRamp = saturate(Remap(heightFraction, lerp(baseLocal, topLocal, character.m_topRampStart), topLocal, 0.0, 1.0));
+    const float shapeAltering = bottomRamp * (1.0 - pow(topRamp, character.m_topExponent));
+    if (shapeAltering <= 0.0)
+    {
+        return 0.0;
+    }
+
+    // Шум пятен слабее при большом балле: при 8 октах разрывов в слое
+    // нет. Карта погоды задаёт пятна полностью.
+    const float patchContrast = lerp(character.m_patchContrast * (1.0 - cover * cover), 1.0, PassSrg::m_weatherMapInfluence);
+    // Пятна меняют долю неба, а не порог: порог по доле растёт круто, и
+    // пятно на пороге давало бы скачок от ясного неба к сплошному слою.
+    // Рампу заволакивания задаёт пилот: балл начала и степень кривой.
+    // Долю неба рампа доводит до 1: карта погоды и пятна к 8 октам
+    // просветов не оставляют, а точные узлы порога дают плавный рост доли
+    // неба между баллами.
+    const float fraction = lerp(saturate(cover * lerp(1.0, 2.0 * character.m_patchNoise, patchContrast)), 1.0, overcast);
+    if (fraction <= 0.0)
+    {
+        return 0.0;
+    }
+    const float coverage = CoverageForFraction(fraction, character);
+    const float shapeNoise = lerp(noise.m_shape, 1.0, character.m_noiseFlatten);
+    float result = saturate(Remap(shapeNoise * shapeAltering, 1.0 - coverage, 1.0, 0.0, 1.0));
+
+    // Высоту внутри облака считают от основания слоя, а не от клуба:
+    // иначе профиль плотности рвётся на верхней границе рельефа.
+    const float h = saturate((heightFraction - base) / max(topLocal - base, 1e-3));
+    if (noise.m_detailStrength > 0.0)
+    {
+        // У основания эрозия сильнее: низ облака рыхлый, с клочьями.
+        // Ближе к вершине деталь даёт клубы (Haggstrom 2018).
+        const float baseFluff = 1.0 + 1.5 * shape.z * (1.0 - saturate(h * 4.0));
+        const float erosion = (1.0 - 0.7 * overcast) * noise.m_detailStrength * exp(-coverage * 0.75) * baseFluff * lerp(noise.m_detailFBM, 1.0 - noise.m_detailFBM, h);
+        result = saturate(Remap(result, erosion, 1.0, 0.0, 1.0));
+    }
+
+    // Плотность после Remap растёт от края линейно по значению шума, а шум
+    // меняется медленно: полупрозрачный край выходит шириной в сотни
+    // метров. Множитель m_cloudEdgeSharpness сужает переход.
+    const float densityProfile = lerp(lerp(character.m_baseDensity, 1.0, overcast), 1.0, saturate(h * 2.0));
+    return saturate(result * max(PassSrg::m_cloudEdgeSharpness, 1.0)) * densityProfile * layer.w;
+}
+
+// @param heightFraction A value between 0.0 and 1.0. 0.0 means that @worldPosKm is exactly touching the
+//        inner sphere of the cloud slab, and 1.0 means that @worldPosKm is touching the outer sphere of the
+//        cloud slab.
+float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise)
+{
+    if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
+    {
+        return 0.0;
+    }
+
+    // Плотность слоя отлична от нуля только в полосе слоя по высоте
+    // (EvaluateCloudType). Вне всех полос шум не сэмплируют: пустые
+    // пробы марша и все шесть проб света на шаг идут без отсчётов текстур.
+    {
+        const float4 stratusLayer = PassSrg::m_stratusLayer;
+        const float4 stratocumulusLayer = PassSrg::m_stratocumulusLayer;
+        const float4 cumulusLayer = PassSrg::m_cumulusLayer;
+        const float4 altocumulusLayer = PassSrg::m_altocumulusLayer;
+        const bool insideAnyLayer =
+            (stratusLayer.z > 0.0 && heightFraction >= stratusLayer.x && heightFraction <= stratusLayer.x + stratusLayer.y) ||
+            (stratocumulusLayer.z > 0.0 && heightFraction >= stratocumulusLayer.x && heightFraction <= stratocumulusLayer.x + stratocumulusLayer.y) ||
+            (cumulusLayer.z > 0.0 && heightFraction >= cumulusLayer.x && heightFraction <= cumulusLayer.x + cumulusLayer.y) ||
+            (altocumulusLayer.z > 0.0 && heightFraction >= altocumulusLayer.x && heightFraction <= altocumulusLayer.x + altocumulusLayer.y);
+        if (!insideAnyLayer)
+        {
+            return 0.0;
+        }
+    }
+
+    worldPosKm = PassSrg::ApplyWindEffect(worldPosKm, heightFraction);
+
+    // This is very important when sampling the Texture3D. Even though
+    // we have a WRAP sampler, we should not use the @worldPosKm directly
+    // because we endup sampling from very "distant" points within the Texture3D.
+    // We need to normalize/scale the @worldPosKm into numbers closer to 0.0 and 1.0
+    // for nicer/smoother sampling of the Texture3D.
+    const float3 uvw = worldPosKm * uvwScale;
+
+    const float4 lowFreqNoises = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, uvw, mipLevel);
+    const float lowFreqFBM = lowFreqNoises.g * 0.625
+                     + lowFreqNoises.b * 0.25
+                     + lowFreqNoises.a * 0.125;
+
+    // Толщину и плотность пелены задаёт погода: карта погоды или, без
+    // карты, крупный 2D шум из той же текстуры. Ячейка около 110 км -
+    // масштаб мезомасштабной изменчивости настоящей пасмурности: пелена
+    // то толще, то тоньше, и свет солнца рассеивается по-разному.
+    // Покрытие шум не трогает: им управляет балл слоя.
+    float4 weatherData;
+    if (PassSrg::m_weatherMapInfluence > 0.0)
+    {
+        weatherData = PassSrg::GetWeatherData(worldPosKm);
+    }
+    else
+    {
+        static const float WeatherNoiseScalePerKm = 1.0 / 110.0;
+        const float2 weatherUv = worldPosKm.xy * WeatherNoiseScalePerKm;
+        const float thicknessNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+            float3(weatherUv, 0.53), 3.0).g;
+        const float densityNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+            float3(weatherUv * 2.7 + float2(0.41, 0.77), 0.19), 3.0).r;
+        weatherData = float4(
+            0.5,
+            0.5,
+            saturate(0.7 + 0.6 * thicknessNoise),
+            saturate(0.5 + 0.45 * (densityNoise - 0.5)));
+    }
+
+    // Пятна пасмурности: при высоком балле модуляцию толщины и плотности
+    // усиливают. Оптическая толща колонны меняется, и пелена с земли идёт
+    // пятнами от тёмно-серых плотных участков к светлым тонким.
+    {
+        const float stratiformCover = max(PassSrg::m_stratusLayer.z, PassSrg::m_stratocumulusLayer.z);
+        const float patchRampStart = PassSrg::m_overcastStartOktas / 8.0;
+        const float overcastAll = saturate((stratiformCover - patchRampStart) / max(1.0 - patchRampStart, 0.001));
+        const float contrast = lerp(1.0, max(PassSrg::m_overcastPatchContrast, 0.0), overcastAll);
+        // Центр модуляции: у карты погоды номинал доли 0.5, у шума -
+        // множитель 1.0.
+        const float thicknessCenter = lerp(1.0, 0.5, PassSrg::m_weatherMapInfluence);
+        weatherData.b = saturate(thicknessCenter + (weatherData.b - thicknessCenter) * contrast);
+        weatherData.a = saturate(0.5 + (weatherData.a - 0.5) * contrast);
+    }
+
+    CloudNoiseSample noise;
+    noise.m_shape = Remap(lowFreqNoises.r, lowFreqFBM - 1.0, 1.0, 0.0, 1.0);
+    noise.m_weatherHeight = weatherData.b;
+
+    // Вершины опускают по 2D шуму Уорли с ячейкой около 16 км: у соседних
+    // облаков разная высота, и верх слоя не выглядит ровным срезом.
+    static const float TopNoiseScalePerKm = 1.0 / 16.0;
+    noise.m_topNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+        float3(worldPosKm.xy * TopNoiseScalePerKm, 0.37), 2.0).g;
+
+    // Пятна типов облаков: 2D шум с ячейкой около 40 км, свой канал на
+    // каждый тип.
+    static const float PatchNoiseScalePerKm = 1.0 / 40.0;
+    // Шум пятен - разность двух отсчётов одного шума: у разности среднее
+    // ровно 0.5, и пятна не меняют средний балл слоя.
+    const float2 patchUv = worldPosKm.xy * PatchNoiseScalePerKm;
+    const float3 patchA = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, float3(patchUv, 0.71), 3.0).rbg;
+    const float3 patchB = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, float3(patchUv + float2(0.37, 0.61), 0.29), 3.0).rbg;
+    float4 patchNoise = saturate(0.5 + 1.5 * float4(patchA - patchB, patchA.r - patchA.g));
+    patchNoise = lerp(patchNoise, weatherData.rrrr, PassSrg::m_weatherMapInfluence);
+
+    // Шум клубов основания берут только у оснований слоев и только для
+    // полных отсчётов: выше основания он не влияет на форму, а отсчёты
+    // света 6 на каждый шаг марша. Без шума основание
+    // лежит на нижней границе слоя, и пропуск пустого воздуха не
+    // проскакивает облако.
+    noise.m_relief = 1.0;
+    const bool nearBase = sampleHighFreqNoise && (
+        (PassSrg::m_stratusLayer.z > 0.0 && heightFraction < PassSrg::m_stratusLayer.x + PassSrg::m_stratusShape.y + 0.25 * PassSrg::m_stratusLayer.y) ||
+        (PassSrg::m_stratocumulusLayer.z > 0.0 && heightFraction < PassSrg::m_stratocumulusLayer.x + PassSrg::m_stratocumulusShape.y + 0.25 * PassSrg::m_stratocumulusLayer.y) ||
+        (PassSrg::m_cumulusLayer.z > 0.0 && heightFraction < PassSrg::m_cumulusLayer.x + PassSrg::m_cumulusShape.y + 0.25 * PassSrg::m_cumulusLayer.y) ||
+        (PassSrg::m_altocumulusLayer.z > 0.0 && heightFraction < PassSrg::m_altocumulusLayer.x + PassSrg::m_altocumulusShape.y + 0.25 * PassSrg::m_altocumulusLayer.y));
+    if (nearBase)
+    {
+        // Частота в 1.5 раза выше формы даёт клубы шириной около километра.
+        // Вклад FBM формы разносит высоту основания соседних облаков.
+        static const float ReliefFrequencyScale = 1.5;
+        const float reliefMipLevel = mipLevel + 1.6 * saturate(mipLevel);
+        const float reliefWorley = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+            uvw * ReliefFrequencyScale, reliefMipLevel).g;
+        noise.m_relief = saturate((0.7 * reliefWorley + 0.3 * lowFreqFBM - 0.3) * 2.0);
+    }
+
+    noise.m_detailFBM = 0.0;
+    noise.m_detailStrength = 0.0;
+    if (sampleHighFreqNoise)
+    {
+        // FIXME: We sample "gba" instead of "rgba" because "r" channel contains perlin worley noise, and we only
+        // need the worley noise.
+        // Детальный шум берут с частотой в 3 раза выше формы и сдвигают
+        // каналами низкочастотного шума: сдвиг заменяет curl-шум и ломает
+        // повтор детали вдоль границы облака.
+        static const float DetailFrequencyScale = 3.0;
+        static const float DetailDistortion = 0.15;
+        const float3 detailUvw = uvw * DetailFrequencyScale + (lowFreqNoises.gba - 0.5) * DetailDistortion;
+        // Частота в 3 раза выше требует мип на log2(3) = 1.6 выше, иначе
+        // вдали шум даёт зерно. Вблизи камеры мип 0 сохраняет деталь.
+        const float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel);
+        const float3 highFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, detailUvw, detailMipLevel).gba;
+        noise.m_detailFBM = highFreqNoise.r * 0.625
+                     + highFreqNoise.g * 0.25
+                     + highFreqNoise.b * 0.125;
+        // Per Haggstrom: The entire influence of the detail noise is reduced to be maximum 0.35,
+        // with exp(−gc×0.75) the influence is reduced with the coverage (see EvaluateCloudType).
+        // Деталь мельче пикселя на дальних облаках только шумит, поэтому
+        // её влияние убывает до нуля к половине максимального мипа.
+        const float detailFade = saturate(1.0 - mipLevel / max(0.5 * float(PassSrg::m_maxMipLevels - 1), 1.0));
+        noise.m_detailStrength = detailFade * 0.35;
+    }
+
+    // Высокослоистые кучевые: элементы мельче кучевых примерно в восемь
+    // раз, около 450-500 м. По атласу WMO видимая ширина элемента Ac
+    // равна 1-5 градусам: с земли при базе 3 км это 50-300 м, с большой
+    // дистанции элементы сливаются в ряды. Шум Уорли на одной частоте
+    // даёт решётку с постоянным шагом, поэтому домен формы искажают
+    // дважды: медленный сдвиг канавами базового шума рвёт ряды на
+    // кластеры, а сдвиг канавами отсчёта на НЕСОИЗМЕРИМОЙ частоте
+    // джиттерит элементы порознь. Сдвиг семенем той же частоты
+    // раскидывал элементы парами и давал шахматный узор. Мип поднимают
+    // на log2 частоты, иначе мелкие элементы шумят вдали.
+    CloudNoiseSample acNoise = noise;
+    // Отсчёты Ac берут только в полосе Ac: вне полосы плотность Ac равна
+    // нулю, а на каждый отсчёт уходило два-четыре сэмпла текстуры.
+    const float4 altocumulusLayerBand = PassSrg::m_altocumulusLayer;
+    if (altocumulusLayerBand.z > 0.0
+        && heightFraction >= altocumulusLayerBand.x
+        && heightFraction <= altocumulusLayerBand.x + altocumulusLayerBand.y)
+    {
+        static const float AcFrequencyScale = 8.0;
+        static const float AcDetailFrequencyScale = AcFrequencyScale * 1.5;
+        static const float AcWarpFrequencyScale = 13.0;
+        // Сид джиттера берут только в полных отсчётах: отсчёты света
+        // идут по шесть на каждый шаг марша, и точное положение
+        // элемента для окклюзии не нужно - там хватает медленного
+        // искажения базового шума.
+        float3 acUvw = uvw * AcFrequencyScale + (lowFreqNoises.gba - 0.5) * 0.35;
+        if (sampleHighFreqNoise)
+        {
+            const float4 acSeed = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+                uvw * AcWarpFrequencyScale, mipLevel + 3.7 * saturate(mipLevel));
+            acUvw += (acSeed.gba - 0.5) * 0.4;
+        }
+        const float4 acLowFreqNoises = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+            acUvw, mipLevel + 3.0 * saturate(mipLevel));
+        const float acLowFreqFBM = acLowFreqNoises.g * 0.625
+                         + acLowFreqNoises.b * 0.25
+                         + acLowFreqNoises.a * 0.125;
+        acNoise.m_shape = Remap(acLowFreqNoises.r, acLowFreqFBM - 1.0, 1.0, 0.0, 1.0);
+        // Вдали мелкую форму Ac сменяет форма базового масштаба: ячейки
+        // в полкилометра на высоких мипах читаются ромбической «вафлей»
+        // у горизонта, а облака дальше 20-30 км и впрямь теряют чёткость.
+        acNoise.m_shape = lerp(acNoise.m_shape, noise.m_shape, saturate(mipLevel / 3.0));
+        // Вершины, их высота и клубы основания - по шуму частоты
+        // элемента: соседние барашки разной высоты, изнанка слоя
+        // бугристая. На дистанции переопределения гаснут: на высоких
+        // мипах мелкий рельеф превращается в муар и дуги, и далёкая
+        // изнанка возвращается к общему рельефу слоёв.
+        const float acDetailFade = saturate(1.0 - mipLevel / 3.0);
+        acNoise.m_topNoise = lerp(noise.m_topNoise, acLowFreqNoises.b, 0.6 * acDetailFade);
+        acNoise.m_weatherHeight = lerp(noise.m_weatherHeight, acLowFreqNoises.b, 0.7 * acDetailFade);
+        acNoise.m_relief = lerp(noise.m_relief, saturate((0.7 * acLowFreqNoises.g + 0.3 * acLowFreqFBM - 0.3) * 2.0), 0.6 * acDetailFade);
+
+        acNoise.m_detailFBM = 0.0;
+        if (sampleHighFreqNoise)
+        {
+            const float3 acDetailUvw = uvw * AcDetailFrequencyScale + (acLowFreqNoises.gba - 0.5) * 0.15;
+            const float3 acHighFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+                acDetailUvw, mipLevel + 3.6 * saturate(mipLevel)).gba;
+            acNoise.m_detailFBM = acHighFreqNoise.r * 0.625
+                          + acHighFreqNoise.g * 0.25
+                          + acHighFreqNoise.b * 0.125;
+        }
+    }
+
+    CloudTypeCharacter stratus;
+    stratus.m_noiseFlatten = 0.6;
+    stratus.m_topRampStart = 0.5;
+    stratus.m_topExponent = 2.0;
+    stratus.m_baseDensity = 0.8;
+    stratus.m_patchNoise = patchNoise.x;
+    stratus.m_patchContrast = 0.5;
+    stratus.m_coverageKnotsLo = float4(0.05, 0.131, 0.145, 0.154);
+    stratus.m_coverageKnotsHi = float3(0.164, 0.173, 0.25);
+    stratus.m_overcast = 1.0;
+
+    CloudTypeCharacter stratocumulus;
+    stratocumulus.m_noiseFlatten = 0.25;
+    stratocumulus.m_topRampStart = 0.35;
+    stratocumulus.m_topExponent = 2.0;
+    stratocumulus.m_baseDensity = 0.5;
+    stratocumulus.m_patchNoise = patchNoise.y;
+    stratocumulus.m_patchContrast = 0.6;
+    stratocumulus.m_coverageKnotsLo = float4(0.05, 0.23, 0.258, 0.292);
+    stratocumulus.m_coverageKnotsHi = float3(0.317, 0.339, 0.45);
+    stratocumulus.m_overcast = 1.0;
+
+    CloudTypeCharacter cumulus;
+    cumulus.m_noiseFlatten = 0.0;
+    cumulus.m_topRampStart = 0.45;
+    cumulus.m_topExponent = 3.0;
+    cumulus.m_baseDensity = 0.35;
+    cumulus.m_patchNoise = patchNoise.z;
+    cumulus.m_patchContrast = 0.4;
+    cumulus.m_coverageKnotsLo = float4(0.27, 0.318, 0.3567, 0.3846);
+    cumulus.m_coverageKnotsHi = float3(0.4132, 0.4388, 0.51);
+    cumulus.m_overcast = 0.0;
+
+    // Высокослоистые кучевые: элементы одного размера, рядами, с ровной
+    // подошвой. Узлы порога выше слоисто-кучевых: у искажённого мелкого
+    // шума плотнее хвост высоких значений, и порог слоисто-кучевых давил
+    // 7/8 неба при балле 4. Узлы переснимут замером вместе с остальными
+    // родами.
+    CloudTypeCharacter altocumulus;
+    altocumulus.m_noiseFlatten = 0.2;
+    altocumulus.m_topRampStart = 0.35;
+    altocumulus.m_topExponent = 2.0;
+    altocumulus.m_baseDensity = 0.6;
+    altocumulus.m_patchNoise = patchNoise.w;
+    altocumulus.m_patchContrast = 1.0;
+    altocumulus.m_coverageKnotsLo = float4(0.31, 0.36, 0.40, 0.43);
+    altocumulus.m_coverageKnotsHi = float3(0.45, 0.48, 0.55);
+    altocumulus.m_overcast = 1.0;
+
+    // Слои складывают по максимуму: в месте перекрытия слоев плотность
+    // не удваивается.
+    float density = EvaluateCloudType(heightFraction, PassSrg::m_stratusLayer, PassSrg::m_stratusShape, stratus, noise);
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_stratocumulusLayer, PassSrg::m_stratocumulusShape, stratocumulus, noise));
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_cumulusLayer, PassSrg::m_cumulusShape, cumulus, noise));
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_altocumulusLayer, PassSrg::m_altocumulusShape, altocumulus, acNoise));
+
+    return density * weatherData.a * 2.0;
+}
