@@ -810,6 +810,19 @@ float2 SampleFlatMap(float3 worldPosKm, float horizontalDistanceKm)
     }
     const float reachKm = 0.5 * VolumeGridSize * VolumeVoxelKm(cascade);
     float2 value = SampleFlatMapCascade(cascade, worldPosKm);
+    // Тексель крупнее облака, и непрозрачность колонки в нём - доля
+    // покрытия. Шум формы делит частично покрытый тексель на облако и
+    // просвет: иначе квадраты карты читаются до горизонта. Среднее по
+    // текселю сохраняют, целиком пустые и целиком покрытые не трогают.
+    // Шум берут в системе воздуха, как и карту: узор не ползёт по карте.
+    const float texelKm = VolumeVoxelKm(cascade);
+    const float noiseTileM = 1000.0 / PassSrg::m_uvwScale;
+    const float noiseMip = clamp(log2(max(2.0 * texelKm * 1000.0 / (noiseTileM / 128.0), 1.0)),
+        0.0, max(float(PassSrg::m_maxMipLevels) - 1.0, 0.0));
+    const float3 noisePosKm = worldPosKm - float3(PassSrg::m_windOffsetKm.xy, 0.0);
+    const float shapeNoise = PassSrg::m_lowFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler,
+        noisePosKm * PassSrg::m_uvwScale, noiseMip).r;
+    value.x = saturate(value.x + (shapeNoise - 0.5) * 2.5 * 4.0 * value.x * (1.0 - value.x));
     const float blend = smoothstep(0.8 * reachKm, reachKm, horizontalDistanceKm);
     if (blend > 0.0)
     {
@@ -821,66 +834,20 @@ float2 SampleFlatMap(float3 worldPosKm, float horizontalDistanceKm)
     return value;
 }
 
-// Облако плоского слоя на отрезке луча. Непрозрачность колонки карты
-// относится к лучу, который пересекает слой один раз. Отрезок проходит
-// столько колонок, сколько толщин слоя он покрывает по вертикали и по
-// горизонтали. Цвет считают без марша: освещённая вершина или тёмное
-// основание, тень от соседней колонки к солнцу.
-void EvaluateFlatSample(float3 hitPosKm, float3 rayDirection, bool fromAbove, float segmentKm,
-    float3 cameraPositionKm, float3 skyAmbientLuminance, float3 skyAmbientSunDelta, out float3 color, out float alpha)
+// Непрозрачность плоского слоя на отрезке луча. Непрозрачность колонки
+// карты относится к лучу, который пересекает слой один раз. Отрезок
+// проходит столько колонок, сколько толщин слоя он покрывает по
+// вертикали и по горизонтали.
+float FlatSampleOpacity(float3 hitPosKm, float3 rayDirection, float segmentKm, float3 cameraPositionKm,
+    out float topFraction)
 {
     const float thicknessKm = PassSrg::m_cloudSlabThicknessKm;
-    const float eCoef = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
     const float3 up = normalize(hitPosKm);
-    const float horizontalDistanceKm = length(hitPosKm.xy - cameraPositionKm.xy);
-
-    const float2 column = SampleFlatMap(hitPosKm, horizontalDistanceKm);
+    const float2 column = SampleFlatMap(hitPosKm, length(hitPosKm.xy - cameraPositionKm.xy));
     const float cosUp = abs(dot(rayDirection, up));
     const float crossings = segmentKm * (cosUp + sqrt(saturate(1.0 - cosUp * cosUp))) / max(thicknessKm, 0.001);
-    alpha = 1.0 - pow(saturate(1.0 - column.x), max(crossings, 0.0));
-    color = 0.0;
-    if (alpha < 0.003)
-    {
-        return;
-    }
-    const float topFraction = column.y;
-    // Оптическая глубина облака колонки: непрозрачность карты - доля
-    // покрытия, умноженная на непрозрачность облака; тонкие места
-    // пропускают солнце к основанию.
-    const float columnDepth = -log(max(1.0 - column.x, 0.01)) / eCoef;
-
-    // Тень: столб к солнцу на пути, равном толщине слоя, делённой на
-    // тангенс высоты солнца. Он выше точки, когда его вершина закрывает
-    // луч солнца.
-    float lit = 1.0;
-    if (fromAbove)
-    {
-        float3 sunDirection = PassSrg::m_directionTowardsTheSun;
-        const float sunUp = max(sunDirection.z, 0.05);
-        const float2 towardSun = normalize(sunDirection.xy + float2(1e-5, 0.0));
-        const float shadowPathKm = clamp(thicknessKm / sunUp, thicknessKm, 3.0 * thicknessKm);
-        const float3 shadowPosKm = hitPosKm + float3(towardSun * shadowPathKm, 0.0);
-        const float shadowTop = SampleFlatMap(shadowPosKm, horizontalDistanceKm).y;
-        const float ownTopKm = topFraction * thicknessKm;
-        const float shadowTopKm = shadowTop * thicknessKm;
-        lit = smoothstep(0.0, 0.3 * thicknessKm, shadowPathKm * sunUp + ownTopKm - shadowTopKm);
-    }
-
-    const float3 sunColor = PassSrg::GetScaledSunColor() * PassSrg::GetSunTransmittanceAt(hitPosKm);
-    const float phase = PassSrg::CalcDualLobePhaseFunction(rayDirection, 1.0, true);
-    const float viewSunCos = dot(rayDirection, PassSrg::m_directionTowardsTheSun);
-    const float3 ambient = PassSrg::GetAmbientLightColor(fromAbove ? 1.0 : 0.0, skyAmbientLuminance, skyAmbientSunDelta, viewSunCos);
-    float3 luminance;
-    if (fromAbove)
-    {
-        luminance = ambient + PassSrg::m_sCoef * 0.5 * lerp(0.15, 0.6, lit) * sunColor * phase;
-    }
-    else
-    {
-        // Основание освещено только небом; солнце пробивает тонкие места.
-        luminance = ambient + PassSrg::m_sCoef * 0.5 * 0.08 * exp(-eCoef * columnDepth) * sunColor * phase;
-    }
-    color = luminance * alpha;
+    topFraction = column.y;
+    return 1.0 - pow(saturate(1.0 - column.x), max(crossings, 0.0));
 }
 
 // Доля плоского слоя на расстоянии от камеры. Марш берёт остаток: оба
@@ -890,49 +857,86 @@ float FlatLayerWeight(float distanceKm)
     return smoothstep(FlatBlendStartKm(), FlatBlendEndKm(), distanceKm);
 }
 
-// Пробы вдоль участка луча в слое и композиция от камеры. Луч у горизонта
-// проходит десятки километров по слою, и одна колонка на пиксель даёт
-// «соль» из облаков и просветов. Участок начинается не ближе полосы
-// перехода: ближе облака даёт марш.
+// Свет плоского слоя в пробе - та же величина, что у марша: рассеяние
+// на единицу пути в видимой точке облака. Сверху видна вершина колонки,
+// снизу - основание. Тень от соседних облаков даёт марш к солнцу.
+float3 FlatSampleLuminance(float3 samplePosKm, float3 rayDirection, bool fromAbove, float topFraction,
+    float3 cameraPositionKm, float3 skyAmbientLuminance, float3 skyAmbientSunDelta)
+{
+    const float fraction = fromAbove ? max(topFraction, 0.15) : 0.1;
+    const float heightKm = PassSrg::m_cloudSlabDistanceAboveSeaLevelKm + fraction * PassSrg::m_cloudSlabThicknessKm;
+    const float3 litPosKm = normalize(samplePosKm) * (PassSrg::m_planetRadiusKm + heightKm);
+    const float lightStepSizeKm = PassSrg::m_cloudSlabThicknessKm / (3.0 * 63.0);
+    return GetMultiScatteredLuminance(litPosKm, lightStepSizeKm, rayDirection,
+            PassSrg::GetSunTransmittanceAt(litPosKm), cameraPositionKm)
+        + PassSrg::GetAmbientLightColor(fraction, skyAmbientLuminance, skyAmbientSunDelta,
+            dot(rayDirection, PassSrg::m_directionTowardsTheSun));
+}
+
+// Пробы вдоль участка луча в слое и композиция от камеры. Участок
+// начинается не ближе полосы перехода: ближе облака даёт марш. Свет
+// считают один раз - в пробе с наибольшим вкладом: солнце и трансмиссия
+// на участке меняются мало, а марш к солнцу стоит шесть отсчётов
+// плотности.
 void EvaluateFlatCloud(float3 cameraPositionKm, float3 rayDirection, float startDistanceKm, float endDistanceKm,
     float3 skyAmbientLuminance, float3 skyAmbientSunDelta, out float3 color, out float alpha, out float frontDistanceKm)
 {
     const float thicknessKm = PassSrg::m_cloudSlabThicknessKm;
+    const float eCoef = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
     const float pathKm = endDistanceKm - startDistanceKm;
     // Шаг проб - полторы толщины слоя: дальше облака вдоль луча
     // усредняются.
     const int sampleCount = clamp(int(pathKm / max(1.5 * thicknessKm, 0.001)) + 1, 1, 4);
     const float stepKm = pathKm / float(sampleCount);
-    color = 0.0;
-    alpha = 0.0;
-    frontDistanceKm = -1.0;
+    float sampleAlpha[4];
+    float sampleTop[4];
+    float3 samplePosKm[4];
+    float sampleContribution[4];
+    float contributionSum = 0.0;
     float transmittance = 1.0;
+    color = 0.0;
+    frontDistanceKm = -1.0;
     [unroll]
     for (int k = 0; k < 4; k++)
     {
+        sampleAlpha[k] = 0.0;
+        sampleTop[k] = 0.0;
+        samplePosKm[k] = 0.0;
+        sampleContribution[k] = 0.0;
         if (k >= sampleCount)
         {
             break;
         }
         const float distanceKm = startDistanceKm + (float(k) + 0.5) * stepKm;
-        const float3 samplePosKm = cameraPositionKm + rayDirection * distanceKm;
-        // Колонку читают сверху, когда луч в точке пробы идёт вниз.
-        const bool fromAbove = dot(rayDirection, samplePosKm) < 0.0;
-        float3 sampleColor = 0.0;
-        float sampleAlpha = 0.0;
-        EvaluateFlatSample(samplePosKm, rayDirection, fromAbove, stepKm, cameraPositionKm,
-            skyAmbientLuminance, skyAmbientSunDelta, sampleColor, sampleAlpha);
-        const float weight = FlatLayerWeight(distanceKm);
-        sampleColor *= weight;
-        sampleAlpha *= weight;
-        if (frontDistanceKm < 0.0 && sampleAlpha > 0.01)
+        samplePosKm[k] = cameraPositionKm + rayDirection * distanceKm;
+        sampleAlpha[k] = FlatLayerWeight(distanceKm)
+            * FlatSampleOpacity(samplePosKm[k], rayDirection, stepKm, cameraPositionKm, sampleTop[k]);
+        // Вклад пробы в непрозрачность пикселя с учётом проб перед ней.
+        sampleContribution[k] = transmittance * sampleAlpha[k];
+        contributionSum += sampleContribution[k];
+        if (frontDistanceKm < 0.0 && sampleContribution[k] > 0.01)
         {
             frontDistanceKm = distanceKm;
         }
-        color += transmittance * sampleColor;
-        transmittance *= 1.0 - sampleAlpha;
+        transmittance *= 1.0 - sampleAlpha[k];
     }
     alpha = 1.0 - transmittance;
+    if (contributionSum <= 0.0)
+    {
+        return;
+    }
+    int litSample = 0;
+    [unroll]
+    for (int k = 1; k < 4; k++)
+    {
+        litSample = sampleContribution[k] > sampleContribution[litSample] ? k : litSample;
+    }
+    // Колонку читают сверху, когда луч в точке пробы идёт вниз.
+    const bool fromAbove = dot(rayDirection, samplePosKm[litSample]) < 0.0;
+    // Как и в марше: вклад отрезка равен свету, умноженному на поглощённую
+    // долю пути и делённому на ослабление.
+    color = FlatSampleLuminance(samplePosKm[litSample], rayDirection, fromAbove, sampleTop[litSample],
+        cameraPositionKm, skyAmbientLuminance, skyAmbientSunDelta) * (contributionSum / eCoef);
 }
 
 // Some notes. This compute shader calculates RGB (cloud color) and A (opacity, based on transmittance).
