@@ -286,7 +286,10 @@ namespace VolumetricClouds
             && AZ::IsClose(a.m_overcastCurve, b.m_overcastCurve, 1e-5f)
             && AZ::IsClose(a.m_overcastPatchContrast, b.m_overcastPatchContrast, 1e-5f)
             && AZ::IsClose(a.m_overcastRelief, b.m_overcastRelief, 1e-5f)
-            && AZ::IsClose(a.m_weatherMapSizeKm, b.m_weatherMapSizeKm, 1e-4f);
+            && AZ::IsClose(a.m_weatherMapSizeKm, b.m_weatherMapSizeKm, 1e-4f)
+            // Ослабление входит в непрозрачность колонок карты дальних облаков.
+            && AZ::IsClose(a.m_cloudMaterialProperties.m_absorptionCoefficient, b.m_cloudMaterialProperties.m_absorptionCoefficient, 1e-7f)
+            && AZ::IsClose(a.m_cloudMaterialProperties.m_scatteringCoefficient, b.m_cloudMaterialProperties.m_scatteringCoefficient, 1e-7f);
         return close
             && a.m_clampedMipLevels == b.m_clampedMipLevels
             && a.m_stratus == b.m_stratus

@@ -29,15 +29,15 @@ partial ShaderResourceGroup PassSrg
     // Каскад i: x, y - номер клетки левого нижнего угла окна в системе
     // воздуха, z - воксель, км.
     [[pad_to(16)]]
-    float4 m_cascadeWindow[4];
+    float4 m_cascadeWindow[7];
     // x - смещение слоёв каскада в общей текстуре, y - число слоёв,
     // z - нижняя граница по высоте, км, w - воксель по высоте, км.
-    float4 m_cascadeLayout[4];
+    float4 m_cascadeLayout[7];
     // Обновляемые клетки окна: x0, y0, ширина, высота. Координаты
     // отсчитывают от левого нижнего угла окна. Прямоугольник B пуст,
     // когда обновляют одну полосу.
-    float4 m_cascadeRectA[4];
-    float4 m_cascadeRectB[4];
+    float4 m_cascadeRectA[7];
+    float4 m_cascadeRectB[7];
 
     // Номер блока левого нижнего угла диспатча, в блоках окна.
     float2 m_blockOrigin;
@@ -46,17 +46,93 @@ partial ShaderResourceGroup PassSrg
     // 3 - влияние карты погоды, 4 - масштаб шума, 5 - шум формы, 6 - доля
     // высоты, 7 - покрытие карты погоды, 8 - нуль.
     uint m_debugMode;
+
+    // Ослабление облака, км^-1: поглощение плюс рассеяние.
+    float m_extinctionPerKm;
 }
 
 static const int VolumeGridSize = 512;
 // Сторона блока в клетках; сетка занятости - 64 блока на сторону.
 static const int VolumeBlockCells = 8;
 static const int VolumeCoarseGridSize = VolumeGridSize / VolumeBlockCells;
-static const int VolumeCascadeCount = 4;
+static const int VolumeCascadeCount = 7;
 // Отсчётов плотности на ось вокселя, всего 2 * 2 * 2 = 8.
 static const int VolumeSupersamplesPerAxis = 2;
 
+// Каскады с этого номера - плоская карта дальних облаков.
+static const int FlatFirstCascade = 4;
+// Отсчётов плотности по высоте колонки.
+static const int FlatHeightSamples = 8;
+
 groupshared uint gsBlockMax;
+// Частичные суммы колонок карты: непрозрачность и непрозрачность,
+// взвешенная долей высоты вершины. Индекс - тексель группы и поток по Z.
+groupshared float gsFlatAlpha[8][8][8];
+groupshared float gsFlatTop[8][8][8];
+
+// Тексель карты дальних облаков. Потоки группы по Z делят подвыборки
+// колонок. Непрозрачность считают для каждой колонки и усредняют:
+// облако и просвет рядом дают половину, а не непрозрачную смесь.
+void BuildFlatTexel(int cascade, int2 cell, int texelX, int texelY, uint3 thread_id)
+{
+    const float voxelKm = PassSrg::m_cascadeWindow[cascade].z;
+    const float4 layout = PassSrg::m_cascadeLayout[cascade];
+    const int sliceOffset = int(layout.x);
+    // Колонок на ось: 4 в ближней карте (шаг 156 м), 8 в средней (312 м)
+    // и дальней (1.25 км).
+    const int columnsPerAxis = cascade == FlatFirstCascade ? 4 : 8;
+    const int columnCount = columnsPerAxis * columnsPerAxis;
+    const float heightRangeKm = layout.y * layout.w;
+    const float stepKm = heightRangeKm / float(FlatHeightSamples);
+
+    float alphaSum = 0.0;
+    float topSum = 0.0;
+    for (int column = int(thread_id.z); column < columnCount; column += 8)
+    {
+        const float2 offset = (float2(column % columnsPerAxis, column / columnsPerAxis) + 0.5) / float(columnsPerAxis) - 0.5;
+        const float2 enuKm = (float2(cell) + 0.5 + offset) * voxelKm + PassSrg::m_windOffsetKm.xy;
+        float depthKm = 0.0;
+        float topFraction = 0.0;
+        [unroll]
+        for (int k = 0; k < FlatHeightSamples; k++)
+        {
+            const float heightKm = layout.z + (float(k) + 0.5) * stepKm;
+            const float radiusKm = PassSrg::m_planetRadiusKm + heightKm;
+            const float zPlanetKm = sqrt(max(radiusKm * radiusKm - dot(enuKm, enuKm), 0.0));
+            const float3 worldPosKm = float3(enuKm, zPlanetKm);
+            const float heightFraction = PassSrg::GetHeightFraction(worldPosKm);
+            // Отсчёт берут полный, с эрозией: без неё малая плотность
+            // покрывает края облаков на километры, и колонка толщиной в
+            // слой становится непрозрачной.
+            const float density = SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true);
+            depthKm += density * stepKm;
+            if (density > 0.02)
+            {
+                topFraction = (float(k) + 1.0) / float(FlatHeightSamples);
+            }
+        }
+        const float alpha = 1.0 - exp(-PassSrg::m_extinctionPerKm * depthKm);
+        alphaSum += alpha;
+        topSum += alpha * topFraction;
+    }
+    gsFlatAlpha[thread_id.y][thread_id.x][thread_id.z] = alphaSum;
+    gsFlatTop[thread_id.y][thread_id.x][thread_id.z] = topSum;
+    GroupMemoryBarrierWithGroupSync();
+    if (thread_id.z != 0)
+    {
+        return;
+    }
+    float alphaTotal = 0.0;
+    float topTotal = 0.0;
+    [unroll]
+    for (int z = 0; z < 8; z++)
+    {
+        alphaTotal += gsFlatAlpha[thread_id.y][thread_id.x][z];
+        topTotal += gsFlatTop[thread_id.y][thread_id.x][z];
+    }
+    PassSrg::m_densityVolume[int3(texelX, texelY, sliceOffset)] = alphaTotal / float(columnCount);
+    PassSrg::m_densityVolume[int3(texelX, texelY, sliceOffset + 1)] = alphaTotal > 1e-4 ? topTotal / alphaTotal : 0.0;
+}
 
 // Блок задевает обновляемую область, если пересекает один из прямоугольников.
 bool BlockIsDirty(float4 rectA, float4 rectB, uint2 block)
@@ -109,6 +185,13 @@ void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
     const int texelX = ((cell.x % VolumeGridSize) + VolumeGridSize) % VolumeGridSize;
     const int texelY = ((cell.y % VolumeGridSize) + VolumeGridSize) % VolumeGridSize;
 
+    // Вся группа лежит в одном каскаде, поэтому ветвь общая для группы.
+    if (cascade >= FlatFirstCascade)
+    {
+        BuildFlatTexel(cascade, cell, texelX, texelY, thread_id);
+        return;
+    }
+
     const float voxelKm = PassSrg::m_cascadeWindow[cascade].z;
     const float4 layout = PassSrg::m_cascadeLayout[cascade];
     const int sliceOffset = int(layout.x);
@@ -149,7 +232,7 @@ void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
                 }
                 if (PassSrg::m_debugMode == 0u)
                 {
-                    densitySum += SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0);
+                    densitySum += SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true);
                 }
             }
         }

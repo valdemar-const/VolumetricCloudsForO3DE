@@ -189,7 +189,7 @@ float CoverageForFraction(float fraction, CloudTypeCharacter character)
 // @param layer x - основание, y - толщина, z - покрытие, w - плотность.
 // @param shape x - разброс вершин, y - амплитуда рельефа основания,
 //        z - рельеф основания 0..1.
-float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudTypeCharacter character, CloudNoiseSample noise, float shapeSoftness)
+float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudTypeCharacter character, CloudNoiseSample noise)
 {
     const float base = layer.x;
     const float thickness = layer.y;
@@ -242,10 +242,7 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
     }
     const float coverage = CoverageForFraction(fraction, character);
     const float shapeNoise = lerp(noise.m_shape, 1.0, character.m_noiseFlatten);
-    // РњСЏРіРєРёР№ РїРѕСЂРѕРі: СЃС‚СѓРїРµРЅСЊ СЂР°Р·РјС‹РІР°СЋС‚ Р»РёРЅРµР№РЅС‹Рј СЃРїР°РґРѕРј С€РёСЂРёРЅРѕР№ СЃ СЂР°Р·Р±СЂРѕСЃ
-    // РЅРµСЂР°Р·РјС‹С‚РѕРіРѕ С€СѓРјР°. РџРѕСЂРѕРі РїРѕ СЂР°Р·РјС‹С‚РѕРјСѓ С€СѓРјСѓ С‚РµСЂСЏРµС‚ РѕР±Р»Р°РєР°, Р° СЃРїР°Рґ
-    // СЃРѕС…СЂР°РЅСЏРµС‚ РёС… СЃСЂРµРґРЅСЋСЋ РґРѕР»СЋ. РњР°СЂС€ Рё СЃР±РѕСЂРєР° РѕР±СЉС‘РјР° РїРµСЂРµРґР°СЋС‚ РЅСѓР»СЊ.
-    float result = saturate(Remap(shapeNoise * shapeAltering, 1.0 - coverage - shapeSoftness, 1.0 + shapeSoftness, 0.0, 1.0));
+    float result = saturate(Remap(shapeNoise * shapeAltering, 1.0 - coverage, 1.0, 0.0, 1.0));
 
     // Высоту внутри облака считают от основания слоя, а не от клуба:
     // иначе профиль плотности рвётся на верхней границе рельефа.
@@ -269,7 +266,7 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
 // @param heightFraction A value between 0.0 and 1.0. 0.0 means that @worldPosKm is exactly touching the
 //        inner sphere of the cloud slab, and 1.0 means that @worldPosKm is touching the outer sphere of the
 //        cloud slab.
-float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise, float shapeSoftness)
+float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise)
 {
     if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
     {
@@ -534,10 +531,10 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
 
     // Слои складывают по максимуму: в месте перекрытия слоев плотность
     // не удваивается.
-    float density = EvaluateCloudType(heightFraction, PassSrg::m_stratusLayer, PassSrg::m_stratusShape, stratus, noise, shapeSoftness);
-    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_stratocumulusLayer, PassSrg::m_stratocumulusShape, stratocumulus, noise, shapeSoftness));
-    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_cumulusLayer, PassSrg::m_cumulusShape, cumulus, noise, shapeSoftness));
-    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_altocumulusLayer, PassSrg::m_altocumulusShape, altocumulus, acNoise, shapeSoftness));
+    float density = EvaluateCloudType(heightFraction, PassSrg::m_stratusLayer, PassSrg::m_stratusShape, stratus, noise);
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_stratocumulusLayer, PassSrg::m_stratocumulusShape, stratocumulus, noise));
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_cumulusLayer, PassSrg::m_cumulusShape, cumulus, noise));
+    density = max(density, EvaluateCloudType(heightFraction, PassSrg::m_altocumulusLayer, PassSrg::m_altocumulusShape, altocumulus, acNoise));
 
     return density * weatherData.a * 2.0;
 }

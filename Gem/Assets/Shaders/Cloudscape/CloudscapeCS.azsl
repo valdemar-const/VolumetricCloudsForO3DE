@@ -118,7 +118,7 @@ partial ShaderResourceGroup PassSrg
         AddressW = Clamp;
     };
 
-    // Максимальная плотность блока 8x8x8 вокселей, сетка 64x64x15.
+    // Максимальная плотность блока 8x8x8 вокселей, сетка 64x64x18.
     // Пустой блок марш проходит одним шагом.
     Texture3D<float> m_occupancyVolume;
     Sampler VolumePointSampler
@@ -134,10 +134,10 @@ partial ShaderResourceGroup PassSrg
     // Каскад i: x, y - номер клетки левого нижнего угла окна в системе
     // воздуха, z - воксель, км.
     [[pad_to(16)]]
-    float4 m_cascadeWindow[4];
+    float4 m_cascadeWindow[7];
     // x - смещение слоёв каскада в общей текстуре, y - число слоёв,
     // z - нижняя граница по высоте, км, w - воксель по высоте, км.
-    float4 m_cascadeLayout[4];
+    float4 m_cascadeLayout[7];
 
     // Отладочный режим: 1 - максимальная плотность объёма вдоль луча
     // вместо цвета облака.
@@ -382,7 +382,7 @@ partial ShaderResourceGroup PassSrg
 // каскаду. Каскад 0 читают на 10-20 км от камеры, каскад 3 - на 80-160 км.
 static const int VolumeCascadeCount = 4;
 static const float VolumeGridSize = 512.0;
-static const float VolumeSliceCount = 120.0;
+static const float VolumeSliceCount = 144.0;
 // Полоса смешения процедурной плотности с объёмом, км.
 static const float VolumeNearBlendStartKm = 8.0;
 static const float VolumeNearBlendEndKm = 10.0;
@@ -448,7 +448,7 @@ float SampleVolumeOccupancy(int cascade, float3 worldPosKm)
     const float blockLayers = max(layout.y / VolumeBlockCells, 1.0);
     // Слой занятости берут в центре текселя: выборка точечная.
     const float blockZ = clamp(floor((heightKm - layout.z) / layout.w / VolumeBlockCells) + 0.5, 0.5, blockLayers - 0.5);
-    const float3 uvw = float3(block / (VolumeGridSize / VolumeBlockCells), (layout.x / VolumeBlockCells + blockZ) / 15.0);
+    const float3 uvw = float3(block / (VolumeGridSize / VolumeBlockCells), (layout.x / VolumeBlockCells + blockZ) / 18.0);
     return PassSrg::m_occupancyVolume.SampleLevel(PassSrg::VolumePointSampler, uvw, 0).r;
 }
 
@@ -563,7 +563,7 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
                 // без клубов основания видит ровное плоское дно и гасит этот
                 // свет. Поэтому ближние отсчёты берут полными, с рельефом дна.
                 const bool fullLightSample = sunUpCos < 0.1 && stepIdx < 4;
-                sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample, 0.0);
+                sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample);
             }
             if(sampledCloudDensity > 0)
             {
@@ -761,64 +761,93 @@ float GetJitterOffset(float2 screenLocation)
 // Полоса перехода от объёма к плоскому слою, км. Дальше этой полосы луч
 // не маршируют: на 200-1000 км облако занимает несколько пикселей по
 // толщине, и воксели не дают ничего, кроме цены.
-static const float FlatBlendStartKm = 120.0;
-static const float FlatBlendEndKm = 160.0;
+static const float FlatBlendStartKmDefault = 120.0;
+static const float FlatBlendEndKmDefault = 160.0;
 
-// Мип шума по следу пикселя на плоском слое. Мип ограничен: порог по
-// сильно размытому шуму теряет облака.
-float FlatNoiseMipKm(float distanceKm)
+// Отладка r_cloudscapeVolumeMarchDebug 6: плоский слой с 20 км. Слой и
+// марш сравнивают на одних облаках с высоты.
+float FlatBlendStartKm()
 {
-    const float noiseTileM = 1000.0 / PassSrg::m_uvwScale;
-    const float baseTexelM = noiseTileM / 128.0;
-    // След пикселя марша: два пикселя экрана на тысячную радиана.
-    const float footprintM = max(distanceKm * 2.0, 1.0);
-    return min(clamp(log2(max(footprintM / baseTexelM, 1.0)), 0.0, max(float(PassSrg::m_maxMipLevels) - 1.0, 0.0)), 3.0);
+    return PassSrg::m_debugMode == 6u ? 20.0 : FlatBlendStartKmDefault;
 }
 
-// Плотность колонки слоя в точке: оптическая глубина и доля высоты
-// верхней границы облака. Пробы берут со стороны камеры.
-float FlatColumnDepth(float3 hitPosKm, float baseKm, float thicknessKm, float planetRadiusKm,
-    float mipLevel, bool fromAbove, out float topFraction)
+float FlatBlendEndKm()
 {
-    const float3 up = normalize(hitPosKm);
-    float depth = 0.0;
-    topFraction = -1.0;
+    return PassSrg::m_debugMode == 6u ? 21.0 : FlatBlendEndKmDefault;
+}
+
+// Каскады карты дальних облаков в общей текстуре объёма: слой 0 -
+// средняя непрозрачность колонки слоя, слой 1 - доля высоты вершины.
+static const int FlatFirstCascade = 4;
+static const int FlatCascadeCount = 3;
+
+float2 SampleFlatMapCascade(int cascade, float3 worldPosKm)
+{
+    const float4 window = PassSrg::m_cascadeWindow[cascade];
+    const float4 layout = PassSrg::m_cascadeLayout[cascade];
+    const float2 uv = (worldPosKm.xy - PassSrg::m_windOffsetKm.xy) / window.z / VolumeGridSize;
+    const float alpha = PassSrg::m_densityVolume.SampleLevel(PassSrg::VolumeLinearSampler,
+        float3(uv, (layout.x + 0.5) / VolumeSliceCount), 0).r;
+    const float top = PassSrg::m_densityVolume.SampleLevel(PassSrg::VolumeLinearSampler,
+        float3(uv, (layout.x + 1.5) / VolumeSliceCount), 0).r;
+    return float2(alpha, top);
+}
+
+// Колонка карты в точке: x - непрозрачность, y - доля высоты вершины.
+// Карты с текселем 0.625, 2.5 и 10 км покрывают 160, 640 и 2560 км от
+// камеры. Перед краем окна карту переводят в следующую, у последней - в
+// нуль.
+float2 SampleFlatMap(float3 worldPosKm, float horizontalDistanceKm)
+{
+    int cascade = FlatFirstCascade + FlatCascadeCount - 1;
     [unroll]
-    for (int k = 0; k < 4; k++)
+    for (int i = FlatCascadeCount - 1; i >= 0; i--)
     {
-        const float fraction = fromAbove ? (1.0 - (k + 0.5) / 4.0) : ((k + 0.5) / 4.0);
-        const float heightFraction = PassSrg::GetHeightFraction(up * (planetRadiusKm + baseKm + fraction * thicknessKm));
-        const float density = SampleCloudDensity(up * (planetRadiusKm + baseKm + fraction * thicknessKm),
-            PassSrg::m_uvwScale, mipLevel, heightFraction, false, 0.18 * saturate(mipLevel));
-        depth += density;
-        if (topFraction < 0.0 && density > 0.02)
+        if (horizontalDistanceKm < 0.5 * VolumeGridSize * VolumeVoxelKm(FlatFirstCascade + i))
         {
-            topFraction = fraction;
+            cascade = FlatFirstCascade + i;
         }
     }
-    return depth * thicknessKm / 4.0;
+    const float reachKm = 0.5 * VolumeGridSize * VolumeVoxelKm(cascade);
+    float2 value = SampleFlatMapCascade(cascade, worldPosKm);
+    const float blend = smoothstep(0.8 * reachKm, reachKm, horizontalDistanceKm);
+    if (blend > 0.0)
+    {
+        const float2 next = cascade < FlatFirstCascade + FlatCascadeCount - 1
+            ? SampleFlatMapCascade(cascade + 1, worldPosKm)
+            : float2(0.0, value.y);
+        value = lerp(value, next, blend);
+    }
+    return value;
 }
 
-// Облако плоского слоя в точке пересечения луча со слоем. Цвет считают
-// без марша: освещённая вершина или тёмное основание, тень от соседнего
-// облака к солнцу.
-void EvaluateFlatSample(float3 hitPosKm, float3 rayDirection, bool fromAbove, float distanceKm,
-    float3 skyAmbientLuminance, float3 skyAmbientSunDelta, out float3 color, out float alpha)
+// Облако плоского слоя на отрезке луча. Непрозрачность колонки карты
+// относится к лучу, который пересекает слой один раз. Отрезок проходит
+// столько колонок, сколько толщин слоя он покрывает по вертикали и по
+// горизонтали. Цвет считают без марша: освещённая вершина или тёмное
+// основание, тень от соседней колонки к солнцу.
+void EvaluateFlatSample(float3 hitPosKm, float3 rayDirection, bool fromAbove, float segmentKm,
+    float3 cameraPositionKm, float3 skyAmbientLuminance, float3 skyAmbientSunDelta, out float3 color, out float alpha)
 {
-    const float baseKm = PassSrg::m_cloudSlabDistanceAboveSeaLevelKm;
     const float thicknessKm = PassSrg::m_cloudSlabThicknessKm;
-    const float planetRadiusKm = PassSrg::m_planetRadiusKm;
     const float eCoef = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
-    const float mipLevel = FlatNoiseMipKm(distanceKm);
+    const float3 up = normalize(hitPosKm);
+    const float horizontalDistanceKm = length(hitPosKm.xy - cameraPositionKm.xy);
 
-    float topFraction = 0.0;
-    const float columnDepth = FlatColumnDepth(hitPosKm, baseKm, thicknessKm, planetRadiusKm, mipLevel, fromAbove, topFraction);
-    alpha = 1.0 - exp(-eCoef * columnDepth);
+    const float2 column = SampleFlatMap(hitPosKm, horizontalDistanceKm);
+    const float cosUp = abs(dot(rayDirection, up));
+    const float crossings = segmentKm * (cosUp + sqrt(saturate(1.0 - cosUp * cosUp))) / max(thicknessKm, 0.001);
+    alpha = 1.0 - pow(saturate(1.0 - column.x), max(crossings, 0.0));
     color = 0.0;
     if (alpha < 0.003)
     {
         return;
     }
+    const float topFraction = column.y;
+    // Оптическая глубина облака колонки: непрозрачность карты - доля
+    // покрытия, умноженная на непрозрачность облака; тонкие места
+    // пропускают солнце к основанию.
+    const float columnDepth = -log(max(1.0 - column.x, 0.01)) / eCoef;
 
     // Тень: столб к солнцу на пути, равном толщине слоя, делённой на
     // тангенс высоты солнца. Он выше точки, когда его вершина закрывает
@@ -830,12 +859,10 @@ void EvaluateFlatSample(float3 hitPosKm, float3 rayDirection, bool fromAbove, fl
         const float sunUp = max(sunDirection.z, 0.05);
         const float2 towardSun = normalize(sunDirection.xy + float2(1e-5, 0.0));
         const float shadowPathKm = clamp(thicknessKm / sunUp, thicknessKm, 3.0 * thicknessKm);
-        const float3 up = normalize(hitPosKm);
         const float3 shadowPosKm = hitPosKm + float3(towardSun * shadowPathKm, 0.0);
-        float shadowTop = 0.0;
-        FlatColumnDepth(shadowPosKm, baseKm, thicknessKm, planetRadiusKm, mipLevel, true, shadowTop);
-        const float ownTopKm = max(topFraction, 0.0) * thicknessKm;
-        const float shadowTopKm = max(shadowTop, 0.0) * thicknessKm;
+        const float shadowTop = SampleFlatMap(shadowPosKm, horizontalDistanceKm).y;
+        const float ownTopKm = topFraction * thicknessKm;
+        const float shadowTopKm = shadowTop * thicknessKm;
         lit = smoothstep(0.0, 0.3 * thicknessKm, shadowPathKm * sunUp + ownTopKm - shadowTopKm);
     }
 
@@ -860,7 +887,7 @@ void EvaluateFlatSample(float3 hitPosKm, float3 rayDirection, bool fromAbove, fl
 // способа делят одну среду, и сумма вкладов не зависит от расстояния.
 float FlatLayerWeight(float distanceKm)
 {
-    return smoothstep(FlatBlendStartKm, FlatBlendEndKm, distanceKm);
+    return smoothstep(FlatBlendStartKm(), FlatBlendEndKm(), distanceKm);
 }
 
 // Пробы вдоль участка луча в слое и композиция от камеры. Луч у горизонта
@@ -893,7 +920,7 @@ void EvaluateFlatCloud(float3 cameraPositionKm, float3 rayDirection, float start
         const bool fromAbove = dot(rayDirection, samplePosKm) < 0.0;
         float3 sampleColor = 0.0;
         float sampleAlpha = 0.0;
-        EvaluateFlatSample(samplePosKm, rayDirection, fromAbove, distanceKm,
+        EvaluateFlatSample(samplePosKm, rayDirection, fromAbove, stepKm, cameraPositionKm,
             skyAmbientLuminance, skyAmbientSunDelta, sampleColor, sampleAlpha);
         const float weight = FlatLayerWeight(distanceKm);
         sampleColor *= weight;
@@ -954,7 +981,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     float flatAlpha = 0.0;
     float flatFrontKm = -1.0;
     const float slabExitKm = distanceToInnerSphereKm + rayMarchDistanceKm;
-    const float flatStartKm = max(distanceToInnerSphereKm, FlatBlendStartKm);
+    const float flatStartKm = max(distanceToInnerSphereKm, FlatBlendStartKm());
     if (slabExitKm > flatStartKm)
     {
         EvaluateFlatCloud(cameraPositionKm, rayDirection, flatStartKm, slabExitKm,
@@ -1019,7 +1046,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     bool occupancyBlockEmpty = false;
 
     // Дальше полосы перехода облака даёт плоский слой.
-    const float marchDistanceKm = min(rayMarchDistanceKm, FlatBlendEndKm - distanceToInnerSphereKm);
+    const float marchDistanceKm = min(rayMarchDistanceKm, FlatBlendEndKm() - distanceToInnerSphereKm);
     for (int iteration = 0; iteration < maxIterations && t < marchDistanceKm; iteration++)
     {
         const float distanceFromCameraKm = distanceToInnerSphereKm + t;
@@ -1057,7 +1084,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         // у горизонта идёт сотни шагов, и цена растёт кратно. Занятость
         // читают один раз при входе в блок: выборка в каждом пустом шаге
         // стоила дороже самой плотности.
-        if (farBelt && isEmptySpace && PassSrg::m_debugMode == 0u)
+        if (farBelt && isEmptySpace && PassSrg::m_debugMode != 1u)
         {
             const int cascade = VolumeCascadeForDistance(distanceFromCameraKm);
             // В полосе смешения у края каскада плотность берут из двух
@@ -1101,7 +1128,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         }
         else
         {
-            sampledCloudDensity = SampleCloudDensity(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace, 0.0);
+            sampledCloudDensity = SampleCloudDensity(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace);
             if (PassSrg::m_volumeEnabled != 0u && distanceFromCameraKm >= VolumeNearBlendStartKm)
             {
                 const float blend = smoothstep(VolumeNearBlendStartKm, VolumeNearBlendEndKm, distanceFromCameraKm);
@@ -1166,6 +1193,30 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         // сдвинутого отсчёта накапливает сдвиг и укорачивает луч.
         prevT = t;
         t += stepSizeKm;
+    }
+
+    // Отладка r_cloudscapeVolumeMarchDebug: 2 - без плоского слоя,
+    // 3 - только плоский слой, 4 - без облаков, 5 - альфа плоского слоя.
+    if (PassSrg::m_debugMode == 2u)
+    {
+        flatAlpha = 0.0;
+    }
+    else if (PassSrg::m_debugMode == 3u)
+    {
+        totalColor = 0.0;
+        totalTransmittance = 1.0;
+        depthWeightSum = 0.0;
+        depthWeightedSumKm = 0.0;
+        frontDepthKm = -1.0;
+    }
+    else if (PassSrg::m_debugMode == 4u)
+    {
+        return result;
+    }
+    else if (PassSrg::m_debugMode == 5u)
+    {
+        result.m_color = float4(flatAlpha, 0.0, 0.0, flatAlpha > 0.0 ? 1.0 : 0.0);
+        return result;
     }
 
     // Плоский слой лежит за маршем: свет слоя ослабляет пропускание марша.

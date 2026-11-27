@@ -103,6 +103,15 @@ namespace VolumetricClouds
         }
         AZ::RHI::ShaderInputNameIndex debugModeIndex("m_debugMode");
         m_shaderResourceGroup->SetConstant(debugModeIndex, static_cast<uint32_t>(r_cloudscapeVolumeBuildDebug));
+        if (m_shaderConstantData)
+        {
+            // Непрозрачность колонки в карте дальних облаков считают с тем
+            // же ослаблением, что и марш. Ввод компонента - в м^-1.
+            const auto& material = m_shaderConstantData->m_cloudMaterialProperties;
+            AZ::RHI::ShaderInputNameIndex extinctionIndex("m_extinctionPerKm");
+            m_shaderResourceGroup->SetConstant(extinctionIndex,
+                (material.m_absorptionCoefficient + material.m_scatteringCoefficient) * 1000.0f);
+        }
 
         // Диспатч покрывает только прямоугольник обновляемых блоков. Полная
         // сетка - 31 млн потоков - стоит мс даже без работы.

@@ -186,13 +186,17 @@ namespace VolumetricClouds
             {
                 // Полная перестройка полосами сверху вниз. Полоса кратна
                 // блоку. Бюджет делят каскады по порядку: первый каскад
-                // самый дорогой.
-                const uint32_t voxelsPerRow = GridSize * slices;
+                // самый дорогой. Каскад, которому бюджета кадра не
+                // хватило, ждёт следующего кадра.
+                const uint32_t voxelsPerRow = GridSize * slices * CellCost[index];
                 const uint32_t budgetRows = (voxelsLeft / voxelsPerRow / BlockCells) * BlockCells;
-                const uint32_t rows = AZStd::max(BlockCells, AZStd::min(
+                const uint32_t rows = voxelsLeft == 0 ? 0u : AZStd::max(BlockCells, AZStd::min(
                     static_cast<uint32_t>(gridSize - cascade.m_rebuildRow), budgetRows));
-                rectA = AZ::Vector4(0.0f, static_cast<float>(cascade.m_rebuildRow),
-                    static_cast<float>(GridSize), static_cast<float>(rows));
+                if (rows > 0)
+                {
+                    rectA = AZ::Vector4(0.0f, static_cast<float>(cascade.m_rebuildRow),
+                        static_cast<float>(GridSize), static_cast<float>(rows));
+                }
                 cascade.m_rebuildRow += static_cast<int32_t>(rows);
                 voxelsLeft = rows >= budgetRows ? 0u : voxelsLeft - rows * voxelsPerRow;
                 cascade.m_fromX.m_active = false;

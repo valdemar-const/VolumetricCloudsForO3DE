@@ -118,7 +118,7 @@ namespace VolumetricClouds
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_cloudTrace;
 
         // Воксельный объём плотности: четыре каскада в одной текстуре
-        // 512 x 512 x 120, R16F.
+        // 512 x 512 x 136, R16F.
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_densityVolume;
         // Максимум плотности блока 8x8x8 вокселей, сетка 64 x 64 x 15.
         AZ::Data::Instance<AZ::RPI::AttachmentImage> m_occupancyVolume;
