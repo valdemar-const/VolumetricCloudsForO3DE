@@ -266,7 +266,12 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
 // @param heightFraction A value between 0.0 and 1.0. 0.0 means that @worldPosKm is exactly touching the
 //        inner sphere of the cloud slab, and 1.0 means that @worldPosKm is touching the outer sphere of the
 //        cloud slab.
-float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise)
+// @param detailMipBoost - добавка к мипу детального шума эрозии. В зоне
+//        серебряной каймы отсчёты марша идут по одним позициям, и стенка
+//        эрозии тоньше шага марша пропадает целиком - на облаке остаётся
+//        кольцо. Добавка сглаживает эрозию до масштаба шага.
+float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise,
+    float detailMipBoost)
 {
     if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
     {
@@ -403,7 +408,7 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
         const float3 detailUvw = uvw * DetailFrequencyScale + (lowFreqNoises.gba - 0.5) * DetailDistortion;
         // Частота в 3 раза выше требует мип на log2(3) = 1.6 выше, иначе
         // вдали шум даёт зерно. Вблизи камеры мип 0 сохраняет деталь.
-        const float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel);
+        const float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel) + detailMipBoost;
         const float3 highFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, detailUvw, detailMipLevel).gba;
         noise.m_detailFBM = highFreqNoise.r * 0.625
                      + highFreqNoise.g * 0.25
