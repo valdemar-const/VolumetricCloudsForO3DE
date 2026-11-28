@@ -1052,6 +1052,17 @@ void EvaluateFlatCloud(float3 cameraPositionKm, float3 rayDirection, float start
 }
 
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
+// Переключатели схемы «своя проба пикселя» в марше; описание схемы - в
+// CloudscapeReprojectionCS.azsl, OwnSampleHistory. Оба выключены: работает
+// прежний сдвиг отсчётов. Код оставлен для анализа.
+// SunZoneJitter: в зоне серебряной каймы сдвиг отсчётов не зависит от
+// кадра и меняется по экрану плавно. Дальняя полоса берёт тот же сдвиг.
+// Мип детального шума эрозии в зоне выше на DetailMipBoost.
+static const bool SunZoneJitter = false;
+// SubPixelRayJitter: в покое луч пикселя за четыре повтора проходит
+// четыре позиции внутри пикселя. В зоне солнца и при движении камеры луч
+// идёт через центр пикселя.
+static const bool SubPixelRayJitter = false;
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
 static const float DetailMipBoost = 1.5;
 // Зона солнца: доля каймы в фазе. От SunZoneShareLow до SunZoneShareHigh
@@ -1188,9 +1199,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // Шесть шагов с удвоением покрывают 63 базовых шага, то есть треть толщины слоя.
     const float lightStepSizeKm = PassSrg::m_cloudSlabThicknessKm / (3.0 * 63.0);
 
-    // Сдвиг старта отсчётов. Вне зоны солнца он зависит от номера кадра:
+    // Сдвиг старта отсчётов. Прежний сдвиг зависит от номера кадра:
     // история усредняет разные позиции сэмплов, и полосы шагов не
-    // застывают на экране. Пиксель получает свою пробу раз в четыре
+    // застывают на экране.
+    // Сдвиг схемы «своя проба». Пиксель получает свою пробу раз в четыре
     // кадра. За цикл из шестнадцати кадров он проходит четыре
     // ступенчатых сдвига: четверти от случайного начала.
     // Зона солнца - лучи, где серебряная кайма сильнее основной доли
@@ -1205,7 +1217,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // В зоне отсчёты соседних лучей идут по одним позициям. Стенка эрозии
     // тоньше шага марша пропадает целиком, и на облаке остаётся кольцо.
     // Сглаженная эрозия не тоньше шага.
-    const float detailMipBoost = DetailMipBoost * sunZone;
+    const float detailMipBoost = SunZoneJitter ? DetailMipBoost * sunZone : 0.0;
     const float2 p = pixLoc;
     const float wave = sin(0.2134 * p.x + 0.1479 * p.y + 0.7)
         + sin(-0.1187 * p.x + 0.2643 * p.y + 2.9)
@@ -1214,12 +1226,17 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     const float jitterSmooth = saturate(0.5 + 0.14 * wave);
     const float phase = float((PassSrg::m_pixelIndex4x4 >> 2) & 3u);
     const float jitterBase = GetJitterOffset(pixLoc) * 0.5 + 0.5;
-    const float jitterNear = lerp(frac(jitterBase + 0.25 * phase), jitterSmooth, sunZone);
+    const float jitterFrame = GetJitterOffset(pixLoc + 5.588238 * float(PassSrg::m_pixelIndex4x4)) * 0.5 + 0.5;
+    const float jitterPixel = GetJitterOffset(pixLoc) * 0.5 + 0.5;
+    const float jitterNear = SunZoneJitter
+        ? lerp(frac(jitterBase + 0.25 * phase), jitterSmooth, sunZone)
+        : jitterFrame;
     // Дальняя полоса читает объём: плотность там ограничена по частоте, и
-    // сдвиг старта не меняет попадание в облако. Сдвиг берут тем же плавным
-    // полем и не меняют по кадрам. Случайный сдвиг пикселя с собственной
+    // сдвиг старта не меняет попадание в облако. Прежний сдвиг постоянен
+    // по пикселю, чтобы отсчёты не зависели от кадра. Сдвиг схемы «своя
+    // проба» - то же плавное поле: случайный сдвиг пикселя с собственной
     // пробой пикселя разбивал кромку дальних облаков на точки.
-    const float jitterFar = jitterSmooth;
+    const float jitterFar = SunZoneJitter ? jitterSmooth : jitterPixel;
     float frontDepthKm = -1.0;
     float depthWeightedSumKm = 0.0;
     float depthWeightSum = 0.0;
@@ -1557,24 +1574,29 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     const float2 pixelLocF = float2(pixelLoc);
     const float2 centerUV = (pixelLocF + 0.5) / float2(texDims);
 
-    // Субпиксельный сдвиг луча. Пиксель хранит одну свою пробу, и кромка
-    // без сдвига высекается ступеньками в пиксель. За четыре обновления
-    // луч проходит четыре позиции внутри пикселя, история их усредняет.
-    // В зоне солнца и при движении камеры луч идёт через центр: там любое
-    // смещение проба от пробы мерцает или сыплет.
-    const float3 farPosWS = WorldPositionFromDepthBuffer(centerUV, 0.0).xyz;
-    const float3 centerDirection = normalize(farPosWS - ViewSrg::m_worldPosition);
-    float centerSilverShare = 0.0;
-    PassSrg::CalcDualLobePhaseFunction(centerDirection, PassSrg::m_multipleScatteringABC.z, true, centerSilverShare);
-    const float centerSunZone = smoothstep(SunZoneShareLow, SunZoneShareHigh, centerSilverShare);
-    const float4 clipPosPrev = mul(ViewSrg::m_viewProjectionPrevMatrix, float4(farPosWS, 1.0));
-    const float2 uvPrev = (clipPosPrev.xy / clipPosPrev.w) * float2(0.5, -0.5) + 0.5;
-    const float2 shiftPx = uvPrev * float2(texDims) - (pixelLocF + 0.5);
-    const float motion = smoothstep(SubPixelMotionStartPx, SubPixelMotionEndPx, length(shiftPx));
-    const uint phase = (PassSrg::m_pixelIndex4x4 >> 2) & 3u;
-    const float2 subPixelOffset = (float2(phase & 1u, (phase >> 1) & 1u) - 0.5) * 0.5;
-    const float2 pixelUV = centerUV
-        + subPixelOffset * SubPixelJitterPx * (1.0 - centerSunZone) * (1.0 - motion) / float2(texDims);
+    // Субпиксельный сдвиг луча - только схемы «своя проба». Пиксель хранит
+    // одну свою пробу, и кромка без сдвига высекается ступеньками в
+    // пиксель. За четыре повтора луч проходит четыре позиции внутри
+    // пикселя, история их усредняет. В зоне солнца и при движении камеры
+    // луч идёт через центр: там любое смещение проба от пробы мерцает или
+    // сыплет.
+    float2 pixelUV = centerUV;
+    if (SubPixelRayJitter)
+    {
+        const float3 farPosWS = WorldPositionFromDepthBuffer(centerUV, 0.0).xyz;
+        const float3 centerDirection = normalize(farPosWS - ViewSrg::m_worldPosition);
+        float centerSilverShare = 0.0;
+        PassSrg::CalcDualLobePhaseFunction(centerDirection, PassSrg::m_multipleScatteringABC.z, true, centerSilverShare);
+        const float centerSunZone = smoothstep(SunZoneShareLow, SunZoneShareHigh, centerSilverShare);
+        const float4 clipPosPrev = mul(ViewSrg::m_viewProjectionPrevMatrix, float4(farPosWS, 1.0));
+        const float2 uvPrev = (clipPosPrev.xy / clipPosPrev.w) * float2(0.5, -0.5) + 0.5;
+        const float2 shiftPx = uvPrev * float2(texDims) - (pixelLocF + 0.5);
+        const float motion = smoothstep(SubPixelMotionStartPx, SubPixelMotionEndPx, length(shiftPx));
+        const uint phase = (PassSrg::m_pixelIndex4x4 >> 2) & 3u;
+        const float2 subPixelOffset = (float2(phase & 1u, (phase >> 1) & 1u) - 0.5) * 0.5;
+        pixelUV = centerUV
+            + subPixelOffset * SubPixelJitterPx * (1.0 - centerSunZone) * (1.0 - motion) / float2(texDims);
+    }
 
     PassSrg::m_cloudTraceOut[blockLoc] = PackCloudTrace(GetCloudColor(pixelUV, pixelLocF));
 }

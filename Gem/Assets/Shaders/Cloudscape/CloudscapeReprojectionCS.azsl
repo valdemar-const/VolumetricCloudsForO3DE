@@ -1,9 +1,9 @@
 /*
-* Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
-*
-* SPDX-License-Identifier: Apache-2.0 OR MIT
-*
-*/
+ * Copyright (c) Galib Arrieta (aka lumbermixalot@github, aka galibzon@github).
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
 
 #include <scenesrg_all.srgi>
 #include <viewsrg_all.srgi>
@@ -32,28 +32,54 @@ ShaderResourceGroup PassSrg : SRG_PerPass
     Texture2D<float2> m_depthStencilTexture;
 }
 
-// Доля новой пробы пикселя марша. Пиксель получает свою пробу раз в
-// четыре кадра. Меньшее значение сильнее усредняет сдвиг старта луча,
-// но дольше тянет шлейф при движении.
-static const float TracedPixelBlend = 0.12;
-// Доля для дальнего облака. Шаг марша у горизонта крупнее элементов
-// облаков, и отсчёт попадает в элемент или мимо по сдвигу старта. Параллакс
-// дальних облаков мал, перенос истории точен, поэтому их накапливают дольше.
-static const float TracedPixelBlendFar = 0.08;
-// Доля при движении камеры. Между обновлениями пробы историю три кадра
-// переносят с билинейной выборкой, и кромки в движении расплываются. При
-// сдвиге кадра от MotionBlendStartPx до MotionBlendEndPx пикселей доля
-// растёт до TracedPixelBlendMotion: проба почти заменяет историю.
-static const float TracedPixelBlendMotion = 0.9;
-static const float MotionBlendStartPx = 0.75;
-static const float MotionBlendEndPx = 3.0;
+// Переключатель схемы накопления.
+// false - смесь проб: каждый кадр все пиксели блока смешивают историю с
+// пробой марша блока и пробами соседних блоков. Схема держит быстрое
+// движение, но в покое звенит на кромках высокого контраста.
+// true - своя проба: пиксель обновляют только его собственной пробой
+// марша. Схема даёт чистый покой и резкие кромки. В быстром движении
+// видна решётка блоков 2×2: свежую пробу получает четверть пикселей за
+// кадр. Схему оставили для анализа.
+static const bool OwnSampleHistory = false;
+
 static const float HistoryNearDepthKm = 5.0;
 static const float HistoryFarDepthKm = 40.0;
-// Ширина границ истории в сигмах текселей прошлого кадра. Узкие границы
-// режут мелкие яркие детали (блик у солнца в просветах облаков): то
-// проходят, то нет, и пятачок дребезжит. Стабильность кадра важнее
-// скорости реакции истории.
+// Ширина границ истории в сигмах. Узкие границы режут мелкие яркие
+// детали (блик у солнца в просветах облаков): то проходят, то нет, и
+// пятачок дребезжит. Стабильность кадра важнее скорости реакции истории.
 static const float HistoryClipSigma = 2.5;
+
+// --- Смесь проб, OwnSampleHistory = false ---
+// Доли нового сэмпла для ближнего облака: пикселя марша и остальных
+// пикселей блока. Меньшее значение сильнее усредняет сдвиг старта луча,
+// но дольше тянет шлейф при движении.
+static const float TracedPixelBlend = 0.1;
+static const float UpsampledPixelBlend = 0.05;
+// Доли нового сэмпла для дальнего облака. Шаг марша у горизонта крупнее
+// элементов облаков, и отсчёт попадает в элемент или мимо по сдвигу
+// старта: кадр сыплет от кадра к кадру. Параллакс дальних облаков мал,
+// перенос истории точен, поэтому их накапливают дольше.
+static const float TracedPixelBlendFar = 0.03;
+static const float UpsampledPixelBlendFar = 0.02;
+
+// --- Своя проба, OwnSampleHistory = true ---
+// Доля новой пробы пикселя марша в покое. Пиксель получает свою пробу раз
+// в четыре кадра. Меньшее значение сильнее усредняет сдвиг старта луча.
+static const float OwnPixelBlend = 0.12;
+static const float OwnPixelBlendFar = 0.08;
+// Доля при движении камеры. Между обновлениями пробы историю три кадра
+// переносят с билинейной выборкой, и кромки в движении теряют резкость.
+// При сдвиге кадра от OwnMotionStartPx до OwnMotionEndPx пикселей доля
+// растёт до OwnPixelBlendMotion: проба почти заменяет историю.
+static const float OwnPixelBlendMotion = 0.9;
+static const float OwnMotionStartPx = 0.75;
+static const float OwnMotionEndPx = 3.0;
+
+float4 LoadTraceColor(int2 traceLoc, int2 traceDims)
+{
+    const int2 loc = clamp(traceLoc, int2(0, 0), traceDims - 1);
+    return UnpackCloudTrace(PassSrg::m_cloudTrace.Load(int3(loc, 0))).m_color;
+}
 
 CloudTraceSample LoadTrace(int2 traceLoc, int2 traceDims)
 {
@@ -66,12 +92,12 @@ float TraceLuma(float3 color)
     return dot(color, float3(0.2126, 0.7152, 0.0722));
 }
 
-// Значение пикселя без истории по четырём пробам марша вокруг него.
-// Пробы взвешивают по близости к ближайшей пробе: цвет и глубина облака.
-// Билинейная смесь проб по обе стороны кромки размывает кромку высокого
-// контраста (блик у солнца). Ровные участки получают билинейную смесь,
-// кромка достаётся пробам своей стороны. Дальше пиксель ведёт историю
-// по своей пробе.
+// Значение пикселя по четырём пробам марша вокруг него. Пробы взвешивают
+// по близости к ближайшей пробе: цвет и глубина облака. Билинейная смесь
+// проб по обе стороны кромки даёт пикселю иное значение, чем его
+// собственная проба в кадр марша: на кромке высокого контраста (блик у
+// солнца) пиксель звенит с периодом блока. Ровные участки получают
+// билинейную смесь, кромка достаётся пробам своей стороны.
 float4 UpsampleTrace(int2 t0, int2 traceDims, float2 tf)
 {
     CloudTraceSample tap[4];
@@ -119,6 +145,116 @@ float4 SampleHistoryBilinear(uint index, float2 pixelPos, int2 dims)
     const float4 c01 = LoadHistory(index, i + int2(0, 1), dims);
     const float4 c11 = LoadHistory(index, i + int2(1, 1), dims);
     return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+}
+
+// Смесь проб. Границы истории - по пробам марша этого кадра в блоках 3x3.
+// Пиксель марша смешивает историю со своей пробой, остальные пиксели
+// блока - со смесью проб соседних блоков.
+float4 ResolveByUpsample(int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 pixelLoc,
+    float4 centerColor, float centerDepth, bool isTracedPixel, bool isHistoryValid,
+    float2 pixelPosPrev, float4 history)
+{
+    // Границы значений истории: среднее +- сигма сэмплов этого кадра
+    // в блоках 3x3 (Salvi 2016). Границы min/max расширяет любой шумный
+    // сэмпл, и шум проходит в историю; границы по сигме уже.
+    float4 moment1 = 0.0;
+    float4 moment2 = 0.0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+    {
+        [unroll] for (int x = -1; x <= 1; ++x)
+        {
+            const float4 c = LoadTraceColor(blockLoc + int2(x, y), traceDims);
+            moment1 += c;
+            moment2 += c * c;
+        }
+    }
+    moment1 /= 9.0;
+    const float4 sigma = sqrt(max(moment2 / 9.0 - moment1 * moment1, 0.0));
+    // Нижнюю границу не опускают ниже нуля: яркость и непрозрачность
+    // неотрицательны. С границей ниже нуля ясный пиксель рядом с ярким
+    // облаком получал отрицательную историю и оставался чёрной точкой.
+    const float4 minColor = max(moment1 - HistoryClipSigma * sigma, 0.0);
+    const float4 maxColor = max(moment1 + HistoryClipSigma * sigma, minColor);
+
+    // Интерполяция сэмплов этого кадра в точке пикселя: сэмпл блока
+    // лежит в пикселе blockLoc * CloudBlockSize + tracedOffset.
+    const float2 tracePos = (float2(pixelLoc - tracedOffset)) / float(CloudBlockSize);
+    const int2 t0 = int2(floor(tracePos));
+    const float2 tf = tracePos - float2(t0);
+    const float4 upsampled = UpsampleTrace(t0, traceDims, tf);
+
+    const float farWeight = saturate((centerDepth - HistoryNearDepthKm) / (HistoryFarDepthKm - HistoryNearDepthKm));
+    const float tracedBlend = lerp(TracedPixelBlend, TracedPixelBlendFar, farWeight);
+    const float upsampledBlend = lerp(UpsampledPixelBlend, UpsampledPixelBlendFar, farWeight);
+    float4 result;
+    if (isTracedPixel)
+    {
+        result = isHistoryValid
+            ? lerp(clamp(history, minColor, maxColor), centerColor, tracedBlend)
+            : centerColor;
+    }
+    else
+    {
+        result = isHistoryValid
+            ? lerp(clamp(history, minColor, maxColor), upsampled, upsampledBlend)
+            : upsampled;
+    }
+    return result;
+}
+
+// Своя проба. Границы истории - по текселям прошлого кадра в окне 3x3.
+// Пиксель марша обновляют его собственной пробой. Остальные кадры цикла
+// историю переносят без изменения. Пробы соседних блоков отвечают другим
+// лучам, и их смешение звенит с периодом блока на кромке высокого
+// контраста.
+float4 ResolveByOwnSample(uint previousIndex, int2 texDims, int2 traceDims, int2 tracedOffset,
+    int2 pixelLoc, float4 centerColor, float centerDepth, bool isTracedPixel, bool isHistoryValid,
+    float2 pixelPosPrev, float4 history)
+{
+    if (!isHistoryValid)
+    {
+        // Истории нет: пиксель заполняют пробами марша этого кадра. Проба
+        // блока занимает пиксель blockLoc * CloudBlockSize + tracedOffset.
+        const float2 tracePos = (float2(pixelLoc - tracedOffset)) / float(CloudBlockSize);
+        const int2 t0 = int2(floor(tracePos));
+        const float2 tf = tracePos - float2(t0);
+        return UpsampleTrace(t0, traceDims, tf);
+    }
+
+    // Границы истории: среднее +- сигма текселей прошлого кадра в окне
+    // 3x3 вокруг перенесённой точки (Salvi 2016). Границы по min/max
+    // расширяет любой шумный сэмпл, и шум проходит в историю; границы по
+    // сигме уже.
+    const int2 historyLoc = int2(floor(pixelPosPrev - 0.5));
+    float4 moment1 = 0.0;
+    float4 moment2 = 0.0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+    {
+        [unroll] for (int x = -1; x <= 1; ++x)
+        {
+            const float4 c = LoadHistory(previousIndex, historyLoc + int2(x, y), texDims);
+            moment1 += c;
+            moment2 += c * c;
+        }
+    }
+    moment1 /= 9.0;
+    const float4 sigma = sqrt(max(moment2 / 9.0 - moment1 * moment1, 0.0));
+    // Нижнюю границу не опускают ниже нуля: яркость и непрозрачность
+    // неотрицательны.
+    const float4 minColor = max(moment1 - HistoryClipSigma * sigma, 0.0);
+    const float4 maxColor = max(moment1 + HistoryClipSigma * sigma, minColor);
+    const float4 clipped = clamp(history, minColor, maxColor);
+
+    float4 result = clipped;
+    if (isTracedPixel)
+    {
+        const float farWeight = saturate((centerDepth - HistoryNearDepthKm) / (HistoryFarDepthKm - HistoryNearDepthKm));
+        const float restBlend = lerp(OwnPixelBlend, OwnPixelBlendFar, farWeight);
+        const float2 shiftPx = pixelPosPrev - (float2(pixelLoc) + 0.5);
+        const float motion = smoothstep(OwnMotionStartPx, OwnMotionEndPx, length(shiftPx));
+        result = lerp(clipped, centerColor, lerp(restBlend, OwnPixelBlendMotion, motion));
+    }
+    return result;
 }
 
 [numthreads(8, 8, 1)]
@@ -173,54 +309,11 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
         isHistoryValid = all(isfinite(history));
     }
 
-    if (!isHistoryValid)
-    {
-        // Истории нет: пиксель заполняют пробами марша этого кадра. Проба
-        // блока занимает пиксель blockLoc * CloudBlockSize + tracedOffset.
-        const float2 tracePos = (float2(pixelLoc - tracedOffset)) / float(CloudBlockSize);
-        const int2 t0 = int2(floor(tracePos));
-        const float2 tf = tracePos - float2(t0);
-        PassSrg::m_cloudscapeTexture[currentIndex][pixelLoc] = UpsampleTrace(t0, traceDims, tf);
-        return;
-    }
-
-    // Границы истории: среднее +- сигма текселей прошлого кадра в окне 3x3
-    // вокруг перенесённой точки (Salvi 2016). Границы по min/max расширяет
-    // любой шумный сэмпл, и шум проходит в историю; границы по сигме уже.
-    const int2 historyLoc = int2(floor(pixelPosPrev - 0.5));
-    float4 moment1 = 0.0;
-    float4 moment2 = 0.0;
-    [unroll] for (int y = -1; y <= 1; ++y)
-    {
-        [unroll] for (int x = -1; x <= 1; ++x)
-        {
-            const float4 c = LoadHistory(previousIndex, historyLoc + int2(x, y), texDims);
-            moment1 += c;
-            moment2 += c * c;
-        }
-    }
-    moment1 /= 9.0;
-    const float4 sigma = sqrt(max(moment2 / 9.0 - moment1 * moment1, 0.0));
-    // Нижнюю границу не опускают ниже нуля: яркость и непрозрачность
-    // неотрицательны. С границей ниже нуля ясный пиксель рядом с ярким
-    // облаком получал отрицательную историю и оставался чёрной точкой.
-    const float4 minColor = max(moment1 - HistoryClipSigma * sigma, 0.0);
-    const float4 maxColor = max(moment1 + HistoryClipSigma * sigma, minColor);
-    const float4 clipped = clamp(history, minColor, maxColor);
-
-    // Пиксель обновляют только его собственной пробой марша. Пробы соседних
-    // блоков отвечают другим лучам. Смешение с ними на кромке высокого
-    // контраста (блик у солнца) звенит с периодом блока. Остальные кадры
-    // цикла историю переносят без изменения.
-    float4 result = clipped;
-    if (isTracedPixel)
-    {
-        const float farWeight = saturate((center.m_meanDepthKm - HistoryNearDepthKm) / (HistoryFarDepthKm - HistoryNearDepthKm));
-        const float restBlend = lerp(TracedPixelBlend, TracedPixelBlendFar, farWeight);
-        const float2 shiftPx = pixelPosPrev - (float2(pixelLoc) + 0.5);
-        const float motion = smoothstep(MotionBlendStartPx, MotionBlendEndPx, length(shiftPx));
-        result = lerp(clipped, center.m_color, lerp(restBlend, TracedPixelBlendMotion, motion));
-    }
+    const float4 result = OwnSampleHistory
+        ? ResolveByOwnSample(previousIndex, texDims, traceDims, tracedOffset, pixelLoc, center.m_color,
+            center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history)
+        : ResolveByUpsample(blockLoc, traceDims, tracedOffset, pixelLoc, center.m_color,
+            center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history);
 
     PassSrg::m_cloudscapeTexture[currentIndex][pixelLoc] = result;
 }
