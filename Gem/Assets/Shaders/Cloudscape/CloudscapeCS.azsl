@@ -1100,6 +1100,9 @@ static const bool SubPixelRayJitter = false;
 // ближней. Постоянный по пикселю сдвиг при шаге не меньше вокселя даёт
 // неподвижный узор точек на кромках: история его не усредняет.
 static const bool FrameJitterFar = true;
+// Сдвиг старта по номеру блока марша и последовательности золотого
+// сечения по кадрам. false - шум по координате пикселя.
+static const bool BlockJitter = true;
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
 static const float DetailMipBoost = 1.5;
 // Зона солнца: доля каймы в фазе. От SunZoneShareLow до SunZoneShareHigh
@@ -1263,7 +1266,15 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     const float jitterSmooth = saturate(0.5 + 0.14 * wave);
     const float phase = float((PassSrg::m_pixelIndex4x4 >> 2) & 3u);
     const float jitterBase = GetJitterOffset(pixLoc) * 0.5 + 0.5;
-    const float jitterFrame = GetJitterOffset(pixLoc + 5.588238 * float(PassSrg::m_pixelIndex4x4)) * 0.5 + 0.5;
+    // Марш считает пиксель через один по каждой оси. Шум Хименеса подобран
+    // для соседних пикселей; на решётке с шагом 2 он даёт диагональные
+    // полосы, и сдвиг по кадрам двигает те же полосы. В режиме BlockJitter
+    // шум берут по номеру блока, а по кадрам добавляют золотое сечение:
+    // каждый луч проходит равномерно распределённые сдвиги.
+    const float jitterFrame = BlockJitter
+        ? frac(GetJitterOffset(floor(pixLoc / float(CloudBlockSize))) * 0.5 + 0.5
+            + 0.61803398875 * float(PassSrg::m_pixelIndex4x4))
+        : GetJitterOffset(pixLoc + 5.588238 * float(PassSrg::m_pixelIndex4x4)) * 0.5 + 0.5;
     const float jitterPixel = GetJitterOffset(pixLoc) * 0.5 + 0.5;
     const float jitterNear = SunZoneJitter
         ? lerp(frac(jitterBase + 0.25 * phase), jitterSmooth, sunZone)
