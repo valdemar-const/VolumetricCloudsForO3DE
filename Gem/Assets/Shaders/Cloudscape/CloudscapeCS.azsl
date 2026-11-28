@@ -1467,13 +1467,13 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         t += stepSizeKm;
     }
 
-    // Среда с пропусканием не выше 1 % непрозрачна. Остаток гасят: иначе
-    // яркий фон за облаком (диск солнца) просвечивает сквозь него.
+    // Среда с пропусканием не выше 1 % непрозрачна: иначе яркий фон за
+    // облаком (диск солнца) просвечивает сквозь него. Пропускание
+    // отображают непрерывно: 1 % даёт нуль, 100 % - 100 %. Ступень у
+    // порога выхода марша мерцала бы на кромке, где отсчёты пересекают
+    // порог то в одном кадре, то в другом.
     const float marchTransmittance = totalTransmittance;
-    if (totalTransmittance <= 0.01)
-    {
-        totalTransmittance = 0.0;
-    }
+    totalTransmittance = saturate((totalTransmittance - 0.01) / 0.99);
 
     // Отладка r_cloudscapeVolumeMarchDebug: 2 - без плоского слоя,
     // 3 - только плоский слой, 4 - без облаков, 5 - альфа плоского слоя.
