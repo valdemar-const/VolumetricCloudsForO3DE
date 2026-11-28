@@ -508,6 +508,39 @@ float SampleVolumeDensity(float3 worldPosKm, float distanceKm)
     return density;
 }
 
+// Доля каймы, которую разрешает плотность на этом расстоянии: отношение
+// ширины кромки (два текселя шума) к вокселю. Веса смешения совпадают с
+// SampleVolumeDensity и полосой 8-10 км ближней плотности: масштаб каймы
+// меняется с расстоянием так же плавно, как плотность. Масштаб по номеру
+// каскада давал ступень яркости каймы на границе каскада.
+float SilverResolvedShare(float distanceKm, float baseTexelM)
+{
+    if (PassSrg::m_volumeEnabled == 0u || distanceKm < VolumeNearBlendStartKm)
+    {
+        return 1.0;
+    }
+    const float edgeKm = 2.0 * baseTexelM * 0.001;
+    const int cascade = VolumeCascadeForDistance(distanceKm);
+    const float reachKm = VolumeFirstBandKm * exp2(float(cascade + 1));
+    const float blend = smoothstep(0.8 * reachKm, reachKm, distanceKm);
+    const float nextVoxelKm = VolumeVoxelKm(min(cascade + 1, VolumeCascadeCount - 1));
+    const float voxelKm = lerp(VolumeVoxelKm(cascade), nextVoxelKm, blend);
+    const float nearBlend = smoothstep(VolumeNearBlendStartKm, VolumeNearBlendEndKm, distanceKm);
+    return lerp(1.0, saturate(edgeKm / voxelKm), nearBlend);
+}
+
+// Мягкий предел: до 3/4 предела значение не меняется, выше плавно сходится
+// к пределу и не превышает его; функция и её производная непрерывны.
+// Жёсткий min() оставляет излом яркости: граница плато видна на облаке
+// и мерцает, где шумная проба пересекает предел.
+float3 SoftLimit(float3 x, float3 limit)
+{
+    const float3 knee = 0.75 * limit;
+    const float3 room = max(limit - knee, 1e-6);
+    const float3 soft = knee + room * (1.0 - exp(-(x - knee) / room));
+    return lerp(x, soft, step(knee, x));
+}
+
 static const float VolumeBlockCells = 8.0;
 // Блок с максимумом плотности ниже порога считает вклад в кадр невидимым.
 static const float VolumeEmptyBlockDensity = 0.002;
@@ -1063,6 +1096,10 @@ static const bool SunZoneJitter = false;
 // четыре позиции внутри пикселя. В зоне солнца и при движении камеры луч
 // идёт через центр пикселя.
 static const bool SubPixelRayJitter = false;
+// FrameJitterFar: сдвиг старта дальней полосы меняется по кадрам, как у
+// ближней. Постоянный по пикселю сдвиг при шаге не меньше вокселя даёт
+// неподвижный узор точек на кромках: история его не усредняет.
+static const bool FrameJitterFar = true;
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
 static const float DetailMipBoost = 1.5;
 // Зона солнца: доля каймы в фазе. От SunZoneShareLow до SunZoneShareHigh
@@ -1236,7 +1273,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // по пикселю, чтобы отсчёты не зависели от кадра. Сдвиг схемы «своя
     // проба» - то же плавное поле: случайный сдвиг пикселя с собственной
     // пробой пикселя разбивал кромку дальних облаков на точки.
-    const float jitterFar = SunZoneJitter ? jitterSmooth : jitterPixel;
+    const float jitterFar = SunZoneJitter ? jitterSmooth : (FrameJitterFar ? jitterFrame : jitterPixel);
     float frontDepthKm = -1.0;
     float depthWeightedSumKm = 0.0;
     float depthWeightSum = 0.0;
@@ -1408,10 +1445,8 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         // вокселю, иначе у горизонта под солнцем лежит белая полоса.
         // Масштаб ставят самой яркости пробы: все накопители марша видят
         // одну кайму.
-        if (farBelt)
         {
-            const float silverScale = saturate(2.0 * baseTexelM * 0.001
-                / VolumeVoxelKm(VolumeCascadeForDistance(distanceFromCameraKm)));
+            const float silverScale = SilverResolvedShare(distanceFromCameraKm, baseTexelM);
             directLuminance -= silverLuminance * (1.0 - silverScale);
             silverLuminance *= silverScale;
         }
@@ -1445,7 +1480,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             opaqueLuminance = (directLuminance - silverLuminance) * lambertFactor;
             const float3 sunIrradiance = PassSrg::GetScaledSunColor() * sunTransmittanceAtSample
                 * saturate(dot(upDirection, PassSrg::m_directionTowardsTheSun));
-            opaqueLuminance = min(opaqueLuminance, sunIrradiance * (0.9 / 3.14159265) * eCoef);
+            opaqueLuminance = SoftLimit(opaqueLuminance, sunIrradiance * (0.9 / 3.14159265) * eCoef);
         }
         directColorLambert += totalTransmittance * (opaqueLuminance - opaqueLuminance * stepTransmittance) / eCoef;
         const float depthWeight = totalTransmittance * (1.0 - stepTransmittance);
