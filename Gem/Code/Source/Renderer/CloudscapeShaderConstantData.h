@@ -106,10 +106,24 @@ namespace VolumetricClouds
         float m_silverLiningIntensity = 2.0f;
         float m_silverLiningSpread = 0.1f;
 
+        // Яркость неба в кадре: LUT неба гема SkyAtmosphere домножают на
+        // экспозицию при выводе (SkyRayMarching.azsl, константа exposure).
+        // Свет неба для облаков берут в тех же единицах сцены: без
+        // множителя тени облаков в двадцать раз темнее видимого неба.
+        static constexpr float SkySceneExposure = 20.0f;
+
+        // Геометрия атмосферы гема SkyAtmosphere по умолчанию, км: радиус
+        // планеты и толщина. Обе таблицы неба параметризованы ими: другая
+        // толщина даёт неверный адрес выборки, и солнце у горизонта
+        // приходит к облакам белым и слишком ярким.
+        static constexpr float AtmospherePlanetRadiusKm = 6360.0f;
+        static constexpr float AtmosphereHeightKm = 100.0f;
+
         // Свет неба из гема SkyAtmosphere: x, y - радиусы внутренней и
-        // внешней сфер атмосферы (км), w - усиление ambient из яркости
-        // неба. Ось z заполняет проход по результату поиска LUT.
-        AZ::Vector4 m_skyLightParams = AZ::Vector4(6360.0f, 6420.0f, 0.0f, 1.0f); // DO NOT REFLECT
+        // внешней сфер атмосферы (км), w - SkySceneExposure. Ось z
+        // заполняет проход по результату поиска LUT.
+        AZ::Vector4 m_skyLightParams = AZ::Vector4(AtmospherePlanetRadiusKm, AtmospherePlanetRadiusKm + AtmosphereHeightKm,
+            0.0f, SkySceneExposure); // DO NOT REFLECT
 
         // Слои облаков по родам. У каждого слоя своё покрытие и свои высоты.
         // Слой облаков (m_cloudSlab*) охватывает все слои с ненулевым баллом.

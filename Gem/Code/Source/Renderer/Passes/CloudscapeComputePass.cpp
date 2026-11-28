@@ -23,10 +23,14 @@
 
 namespace VolumetricClouds
 {
-    // Отладочный вид марша: 1 - максимальная плотность объёма вдоль луча
-    // вместо цвета облака.
+    // Отладочный вид марша: 1 - максимальная плотность объёма вдоль луча,
+    // 2 - без плоского слоя, 3 - только плоский слой, 4 - без облаков,
+    // 5 - альфа плоского слоя, 6 - плоский слой с 20 км, 7 - лист проб,
+    // 8 - только солнце без серебряной каймы, 9 - только свет неба,
+    // 10 - солнце с каймой без света неба.
     AZ_CVAR(uint32_t, r_cloudscapeVolumeMarchDebug, 0, nullptr, AZ::ConsoleFunctorFlags::Null,
-        "Debug view of the cloud march: 1 shows max density volume value along the ray.");
+        "Debug view of the cloud march: 1 max volume density along the ray, 2 no flat layer, 3 flat layer only, 4 no clouds, "
+        "5 flat layer alpha, 6 flat layer from 20 km, 7 probe sheet, 8 sun without silver lining, 9 sky light only, 10 sun with silver lining only.");
     // 0 - марш всюду считает шум, как до объёма; 1 - дальше 10 км читает объём.
     AZ_CVAR(uint32_t, r_cloudscapeVolumeEnabled, 1, nullptr, AZ::ConsoleFunctorFlags::Null,
         "0 marches the procedural noise everywhere, 1 reads the density volume beyond 10 km.");
