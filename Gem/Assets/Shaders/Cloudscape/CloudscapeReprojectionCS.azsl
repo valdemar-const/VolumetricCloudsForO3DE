@@ -45,13 +45,65 @@ static const float TracedPixelBlendFar = 0.03;
 static const float UpsampledPixelBlendFar = 0.02;
 static const float HistoryNearDepthKm = 5.0;
 static const float HistoryFarDepthKm = 40.0;
-// Ширина границ истории в сигмах сэмплов соседних блоков.
-static const float HistoryClipSigma = 1.25;
+// Ширина границ истории в сигмах сэмплов соседних блоков. Узкие границы
+// режут мелкие яркие детали (блик у солнца в просветах облаков): то
+// проходят, то нет, и пятачок дребезжит. Стабильность кадра важнее
+// скорости реакции истории.
+static const float HistoryClipSigma = 2.5;
 
 float4 LoadTraceColor(int2 traceLoc, int2 traceDims)
 {
     const int2 loc = clamp(traceLoc, int2(0, 0), traceDims - 1);
     return UnpackCloudTrace(PassSrg::m_cloudTrace.Load(int3(loc, 0))).m_color;
+}
+
+CloudTraceSample LoadTrace(int2 traceLoc, int2 traceDims)
+{
+    const int2 loc = clamp(traceLoc, int2(0, 0), traceDims - 1);
+    return UnpackCloudTrace(PassSrg::m_cloudTrace.Load(int3(loc, 0)));
+}
+
+float TraceLuma(float3 color)
+{
+    return dot(color, float3(0.2126, 0.7152, 0.0722));
+}
+
+// Значение пикселя по четырём пробам марша вокруг него. Билинейная смесь
+// проб по обе стороны кромки даёт пикселю иное значение, чем его
+// собственная проба в кадр марша: на кромке высокого контраста (блик у
+// солнца) пиксель звенит с периодом блока. Пробы взвешивают по близости
+// к ближайшей пробе - цвету и глубине облака. Ровные участки смешиваются
+// билинейно, кромка достаётся пробам своей стороны. Стабильность кадра
+// здесь важнее точности отдельного пикселя.
+float4 UpsampleTrace(int2 t0, int2 traceDims, float2 tf)
+{
+    CloudTraceSample tap[4];
+    tap[0] = LoadTrace(t0, traceDims);
+    tap[1] = LoadTrace(t0 + int2(1, 0), traceDims);
+    tap[2] = LoadTrace(t0 + int2(0, 1), traceDims);
+    tap[3] = LoadTrace(t0 + int2(1, 1), traceDims);
+    const float4 bilinear = float4((1.0 - tf.x) * (1.0 - tf.y), tf.x * (1.0 - tf.y),
+        (1.0 - tf.x) * tf.y, tf.x * tf.y);
+    int reference = 0;
+    [unroll]
+    for (int i = 1; i < 4; i++)
+    {
+        reference = bilinear[i] > bilinear[reference] ? i : reference;
+    }
+    const float referenceLuma = TraceLuma(tap[reference].m_color.rgb);
+    const float referenceDepth = tap[reference].m_meanDepthKm;
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+    float weightSum = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        const float colorGap = abs(TraceLuma(tap[i].m_color.rgb) - referenceLuma);
+        const float depthGap = abs(tap[i].m_meanDepthKm - referenceDepth) / (0.1 * referenceDepth + 0.5);
+        const float weight = bilinear[i] / (0.05 + colorGap + depthGap);
+        color += tap[i].m_color * weight;
+        weightSum += weight;
+    }
+    return color / max(weightSum, 0.000001);
 }
 
 float4 LoadHistory(uint index, int2 loc, int2 dims)
@@ -125,10 +177,7 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     const float2 tracePos = (float2(pixelLoc - tracedOffset)) / float(CloudBlockSize);
     const int2 t0 = int2(floor(tracePos));
     const float2 tf = tracePos - float2(t0);
-    const float4 upsampled = lerp(
-        lerp(LoadTraceColor(t0, traceDims), LoadTraceColor(t0 + int2(1, 0), traceDims), tf.x),
-        lerp(LoadTraceColor(t0 + int2(0, 1), traceDims), LoadTraceColor(t0 + int2(1, 1), traceDims), tf.x),
-        tf.y);
+    const float4 upsampled = UpsampleTrace(t0, traceDims, tf);
 
     // Перенос истории: точка облака на средней глубине по пропусканию.
     // Без облака глубина 1000 км: перенос почти по одному направлению.

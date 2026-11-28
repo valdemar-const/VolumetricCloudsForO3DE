@@ -1497,8 +1497,8 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
 
 // Поток марширует один пиксель блока 2x2; положение пикселя в блоке
-// меняется по кадрам. Остальные 15 пикселей восстанавливает проход
-// CloudscapeReprojectionCS из истории.
+// меняется по кадрам. Остальные три пикселя блока восстанавливает проход
+// CloudscapeReprojectionCS из проб марша и истории.
 [numthreads(8, 8, 1)]
 void MainCS(uint3 thread_id: SV_DispatchThreadID)
 {
