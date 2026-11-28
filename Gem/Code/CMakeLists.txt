@@ -56,7 +56,9 @@ ly_add_target(
             AZ::AzCore
             AZ::AzFramework
             Gem::Atom_RPI.Public
+            Gem::Atom_Feature_Common.Public
             Gem::AtomLyIntegration_CommonFeatures.Public
+            Gem::SkyAtmosphere.API
 
 )
 
@@ -129,6 +131,7 @@ if(PAL_TRAIT_BUILD_HOST_TOOLS)
                 Gem::Atom_Feature_Common.Public
                 Gem::AtomLyIntegration_CommonFeatures.Public
                 Gem::Atom_Utils.Static
+                Gem::SkyAtmosphere.API
     )
 
     ly_add_target(

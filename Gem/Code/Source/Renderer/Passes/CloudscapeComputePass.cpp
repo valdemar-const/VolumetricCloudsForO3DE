@@ -27,10 +27,11 @@ namespace VolumetricClouds
     // 2 - без плоского слоя, 3 - только плоский слой, 4 - без облаков,
     // 5 - альфа плоского слоя, 6 - плоский слой с 20 км, 7 - лист проб,
     // 8 - только солнце без серебряной каймы, 9 - только свет неба,
-    // 10 - солнце с каймой без света неба.
+    // 10 - солнце с каймой без света неба, 11 - калибровка яркости.
     AZ_CVAR(uint32_t, r_cloudscapeVolumeMarchDebug, 0, nullptr, AZ::ConsoleFunctorFlags::Null,
         "Debug view of the cloud march: 1 max volume density along the ray, 2 no flat layer, 3 flat layer only, 4 no clouds, "
-        "5 flat layer alpha, 6 flat layer from 20 km, 7 probe sheet, 8 sun without silver lining, 9 sky light only, 10 sun with silver lining only.");
+        "5 flat layer alpha, 6 flat layer from 20 km, 7 probe sheet, 8 sun without silver lining, 9 sky light only, 10 sun with silver lining only, "
+        "11 brightness calibration.");
     // 0 - марш всюду считает шум, как до объёма; 1 - дальше 10 км читает объём.
     AZ_CVAR(uint32_t, r_cloudscapeVolumeEnabled, 1, nullptr, AZ::ConsoleFunctorFlags::Null,
         "0 marches the procedural noise everywhere, 1 reads the density volume beyond 10 km.");
@@ -131,8 +132,10 @@ namespace VolumetricClouds
             m_shaderResourceGroup->SetConstant(m_minRayMarchingStepsIndex, minSteps);
             m_shaderResourceGroup->SetConstant(m_maxRayMarchingStepsIndex, maxSteps);
 
-            AZ::Color sunColorAndIntensity = AZ::Color::CreateFromVector3AndFloat(m_shaderConstantData->m_sunColor, m_shaderConstantData->m_sunLightIntensity);
+            AZ::Color sunColorAndIntensity = AZ::Color::CreateFromVector3AndFloat(m_shaderConstantData->m_sunColor,
+                m_shaderConstantData->GetSunLightIlluminance());
             m_shaderResourceGroup->SetConstant(m_sunColorAndIntensityIndex, sunColorAndIntensity);
+            m_shaderResourceGroup->SetConstant(m_sunLightParamsIndex, m_shaderConstantData->m_sunLightParams);
 
             AZ::Color ambientLightColorAndIntensity = m_shaderConstantData->m_ambientLightColor;
             ambientLightColorAndIntensity.SetA(m_shaderConstantData->m_ambientLightIntensity);
@@ -153,6 +156,7 @@ namespace VolumetricClouds
 
             m_shaderResourceGroup->SetConstant(m_phaseBackLobeGIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeG);
             m_shaderResourceGroup->SetConstant(m_phaseBackLobeWeightIndex, m_shaderConstantData->m_cloudMaterialProperties.m_phaseBackLobeWeight);
+            m_shaderResourceGroup->SetConstant(m_radianceScaleIndex, m_shaderConstantData->m_cloudMaterialProperties.m_radianceScale);
             m_shaderResourceGroup->SetConstant(m_silverLiningIntensityIndex, m_shaderConstantData->m_silverLiningIntensity);
             m_shaderResourceGroup->SetConstant(m_silverLiningSpreadIndex, m_shaderConstantData->m_silverLiningSpread);
 

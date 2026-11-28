@@ -91,6 +91,7 @@ namespace VolumetricClouds
         AZ::RHI::ShaderInputNameIndex m_directionTowardsTheSunIndex = "m_directionTowardsTheSun";
         AZ::RHI::ShaderInputNameIndex m_phaseBackLobeGIndex = "m_phaseBackLobeG";
         AZ::RHI::ShaderInputNameIndex m_phaseBackLobeWeightIndex = "m_phaseBackLobeWeight";
+        AZ::RHI::ShaderInputNameIndex m_radianceScaleIndex = "m_cloudRadianceScale";
         AZ::RHI::ShaderInputNameIndex m_silverLiningIntensityIndex = "m_silverLiningIntensity";
         AZ::RHI::ShaderInputNameIndex m_silverLiningSpreadIndex = "m_silverLiningSpread";
 
@@ -100,6 +101,7 @@ namespace VolumetricClouds
         AZ::RHI::ShaderInputNameIndex m_multipleScatteringABCIndex = "m_multipleScatteringABC";
 
         AZ::RHI::ShaderInputNameIndex m_skyLightParamsIndex = "m_skyLightParams";
+        AZ::RHI::ShaderInputNameIndex m_sunLightParamsIndex = "m_sunLightParams";
         AZ::RHI::ShaderInputNameIndex m_skyViewLUTImageIndex = "m_skyViewLUT";
         AZ::RHI::ShaderInputNameIndex m_skyTransmittanceLUTImageIndex = "m_skyTransmittanceLUT";
 

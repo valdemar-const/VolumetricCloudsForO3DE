@@ -14,6 +14,8 @@
 #include <Atom/RPI.Reflect/Image/Image.h>
 #include <Atom/RPI.Public/Shader/ShaderResourceGroup.h>
 
+#include <SkyAtmosphere/SkyAtmosphereFeatureProcessorInterface.h>
+
 #include <Renderer/CloudMaterialProperties.h>
 #include <Renderer/CloudLayers.h>
 
@@ -54,7 +56,9 @@ namespace VolumetricClouds
         uint8_t m_minRayMarchingSteps = 32;
         uint8_t m_maxRayMarchingSteps = 64;
 
-        float m_planetRadiusKm = 6371.0f; // TODO: Get this value from Sky Atmosphere Component.
+        // Радиус планеты, км. С указанной сущностью атмосферы его каждый
+        // кадр берут из компонента неба, иначе остаётся значение по умолчанию.
+        float m_planetRadiusKm = 6371.0f;
         // Distance, above sea level, where the cloud slab begins.
         float m_cloudSlabDistanceAboveSeaLevelKm = 1.5f;
         // Clouds will be present only within the thickness
@@ -62,7 +66,15 @@ namespace VolumetricClouds
         float m_cloudSlabThicknessKm = 3.5f;
 
         AZ::Vector3 m_sunColor = { 1.0f, 1.0f, 1.0f }; // DO NOT REFLECT (comes from an entity)
+        // Без сущности атмосферы: освещённость солнца для облаков в единицах
+        // сцены. С ней: множитель к освещённости направленного света.
         float m_sunLightIntensity = 1.0f;
+        // Освещённость солнца для шейдера в единицах сцены. Заполняет
+        // контроллер: произведение освещённости света и множителя.
+        float m_sunLightIlluminance = 1.0f; // DO NOT REFLECT (runtime only)
+        // Признак: геометрию атмосферы и параметры света читают у связанных
+        // сущностей.
+        bool m_linkedToAtmosphere = false; // DO NOT REFLECT (runtime only)
         AZ::Color m_ambientLightColor = { 0.55f, 0.7f, 1.0f, 1.0f };
         float m_ambientLightIntensity = 1.0f;
         // The shader expects a normalized vector.
@@ -107,23 +119,42 @@ namespace VolumetricClouds
         float m_silverLiningSpread = 0.1f;
 
         // Яркость неба в кадре: LUT неба гема SkyAtmosphere домножают на
-        // экспозицию при выводе (SkyRayMarching.azsl, константа exposure).
-        // Свет неба для облаков берут в тех же единицах сцены: без
-        // множителя тени облаков в двадцать раз темнее видимого неба.
-        static constexpr float SkySceneExposure = 20.0f;
+        // масштаб единиц сцены при выводе (SkyAtmosphere::SkySceneExposure).
+        // Свет неба для облаков берут в тех же единицах: без множителя тени
+        // облаков в двадцать раз темнее видимого неба.
 
-        // Геометрия атмосферы гема SkyAtmosphere по умолчанию, км: радиус
-        // планеты и толщина. Обе таблицы неба параметризованы ими: другая
-        // толщина даёт неверный адрес выборки, и солнце у горизонта
-        // приходит к облакам белым и слишком ярким.
-        static constexpr float AtmospherePlanetRadiusKm = 6360.0f;
-        static constexpr float AtmosphereHeightKm = 100.0f;
+        // Геометрия атмосферы по умолчанию, км: радиус планеты и толщина.
+        // Их применяют, пока сущность атмосферы не указана: обе таблицы неба
+        // параметризованы ими, и другая толщина даёт неверный адрес выборки.
+        static constexpr float DefaultAtmospherePlanetRadiusKm = 6360.0f;
+        static constexpr float DefaultAtmosphereHeightKm = 100.0f;
 
         // Свет неба из гема SkyAtmosphere: x, y - радиусы внутренней и
-        // внешней сфер атмосферы (км), w - SkySceneExposure. Ось z
+        // внешней сфер атмосферы (км), w - масштаб единиц сцены. Ось z
         // заполняет проход по результату поиска LUT.
-        AZ::Vector4 m_skyLightParams = AZ::Vector4(AtmospherePlanetRadiusKm, AtmospherePlanetRadiusKm + AtmosphereHeightKm,
-            0.0f, SkySceneExposure); // DO NOT REFLECT
+        AZ::Vector4 m_skyLightParams = AZ::Vector4(DefaultAtmospherePlanetRadiusKm,
+            DefaultAtmospherePlanetRadiusKm + DefaultAtmosphereHeightKm, 0.0f,
+            SkyAtmosphere::SkySceneExposure); // DO NOT REFLECT
+
+        // Свет солнца из направленного света: x - угловой радиус диска с
+        // запасом на рефракцию, рад. Он задаёт ширину полутени тени планеты
+        // в облаках. y - масштаб сумеречного пола: без атмосферы равен 1,
+        // с атмосферой пол следует за яркостью неба.
+        static constexpr float DefaultSunAngularRadiusRad = 0.0052f;
+        AZ::Vector4 m_sunLightParams = AZ::Vector4(DefaultSunAngularRadiusRad, 1.0f, 0.0f, 0.0f); // DO NOT REFLECT
+
+        // Освещённость солнца для шейдера, единицы сцены.
+        float GetSunLightIlluminance() const
+        {
+            return m_linkedToAtmosphere ? m_sunLightIlluminance : m_sunLightIntensity;
+        }
+
+        // Радиус планеты редактируют, только пока атмосфера не связана:
+        // иначе каждый кадр перезаписывает значение из компонента неба.
+        bool IsPlanetRadiusReadOnly() const
+        {
+            return m_linkedToAtmosphere;
+        }
 
         // Слои облаков по родам. У каждого слоя своё покрытие и свои высоты.
         // Слой облаков (m_cloudSlab*) охватывает все слои с ненулевым баллом.

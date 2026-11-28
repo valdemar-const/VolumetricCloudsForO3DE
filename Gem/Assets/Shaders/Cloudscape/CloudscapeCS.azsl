@@ -56,6 +56,8 @@ partial ShaderResourceGroup PassSrg
     // Эксцентриситет и вес обратного лепестка двухлепестковой фазы.
     float m_phaseBackLobeG;
     float m_phaseBackLobeWeight;
+    // Множитель света облака: прямого солнца, неба и земли. Ослабление не меняет.
+    float m_cloudRadianceScale;
 
     // These are the a, b, c coefficients that will be used
     // to modulate each multi scaterring octave of light contribution
@@ -72,6 +74,12 @@ partial ShaderResourceGroup PassSrg
     // и трансмиссии, w - усиление ambient, взятого из яркости неба.
     [[pad_to(16)]]
     float4 m_skyLightParams;
+
+    // Свет солнца из направленного света: x - угловой радиус диска с
+    // запасом на рефракцию, рад (ширина полутени тени планеты); y - масштаб
+    // сумеречного пола.
+    [[pad_to(16)]]
+    float4 m_sunLightParams;
 
     // Серебряная кайма: усиление узкой доли фазы к солнцу и её ширина.
     float m_silverLiningIntensity;
@@ -145,7 +153,7 @@ partial ShaderResourceGroup PassSrg
     // слой с 20 км, 7 - лист проб (свет неба, солнце с трансмиссией в
     // восьмой доле, опорные 0.25, 0.5, 1 и 2), 8 - только солнце без
     // серебряной каймы, 9 - только свет неба, 10 - солнце с каймой без
-    // света неба.
+    // света неба, 11 - калибровка яркости (эталон Ламберта и марш).
     uint m_debugMode;
 
     // 0 - марш всюду считает шум, как до объёма; 1 - дальше 10 км читает
@@ -222,16 +230,33 @@ partial ShaderResourceGroup PassSrg
         return float2(ucoord, vcoord);
     }
 
+    // Точку середины слоя на луче взгляда: пересечение луча со сферой
+    // середины слоя облаков.
+    float3 GetDeckPoint(float3 cameraPositionKm, float3 rayDirection, float bottomRadiusKm)
+    {
+        const float deckHeightKm = bottomRadiusKm
+            + m_cloudSlabDistanceAboveSeaLevelKm + 0.5 * m_cloudSlabThicknessKm;
+        const float b = dot(cameraPositionKm, rayDirection);
+        const float c = dot(cameraPositionKm, cameraPositionKm) - deckHeightKm * deckHeightKm;
+        const float disc = max(b * b - c, 0.0);
+        // Камера ниже середины слоя: луч выходит из сферы вперёд.
+        // Камера выше: берут первое пересечение сверху или саму камеру.
+        const float deckT = (c < 0.0) ? (-b + sqrt(disc)) : max(-b - sqrt(disc), 0.0);
+        return cameraPositionKm + rayDirection * deckT;
+    }
+
     // Свет неба и трансмиссию солнца считают один раз на пиксель до
     // марша. Девять сэмплов LUT неба по трём высотам и трём азимутам к
     // солнцу дают среднюю яркость полусферы - ambient облаков (аналог
-    // DistantSkyLight в Unreal Engine). Один сэмпл LUT трансмиссии
-    // берут на пересечении луча взгляда со сферой середины слоя.
+    // DistantSkyLight в Unreal Engine) и облучённость горизонтальной
+    // площадки от неба. Один сэмпл LUT трансмиссии берут на пересечении
+    // луча взгляда со сферой середины слоя.
     void GetSkyLighting(float3 cameraPositionKm, float3 rayDirection, out float3 skyAmbientLuminance,
-        out float3 skyAmbientSunDelta, out float3 sunTransmittance)
+        out float3 skyAmbientSunDelta, out float3 skyIrradiance, out float3 sunTransmittance)
     {
         skyAmbientLuminance = float3(0.0, 0.0, 0.0);
         skyAmbientSunDelta = float3(0.0, 0.0, 0.0);
+        skyIrradiance = float3(0.0, 0.0, 0.0);
         sunTransmittance = float3(1.0, 1.0, 1.0);
         if (m_skyLightParams.z < 0.5)
         {
@@ -244,19 +269,11 @@ partial ShaderResourceGroup PassSrg
         // середины слоя. Зенит точки повёрнут к солнцу на центральный
         // угол: облака в стороне солнца видят диск дольше точки над
         // камерой, и закат гаснет градиентом, а не разом по всему кадру.
-        const float deckHeightKm = bottomRadiusKm
-            + m_cloudSlabDistanceAboveSeaLevelKm + 0.5 * m_cloudSlabThicknessKm;
-        const float b = dot(cameraPositionKm, rayDirection);
-        const float c = dot(cameraPositionKm, cameraPositionKm) - deckHeightKm * deckHeightKm;
-        const float disc = max(b * b - c, 0.0);
-        // Камера ниже середины слоя: луч выходит из сферы вперёд.
-        // Камера выше: берут первое пересечение сверху или саму камеру.
-        const float deckT = (c < 0.0) ? (-b + sqrt(disc)) : max(-b - sqrt(disc), 0.0);
-        const float3 deckPosKm = cameraPositionKm + rayDirection * deckT;
+        const float3 deckPosKm = GetDeckPoint(cameraPositionKm, rayDirection, bottomRadiusKm);
         const float3 deckUp = normalize(deckPosKm);
         // Высоту считают от поверхности планеты облаков: радиус точки
-        // относится к ней, а не к радиусу Земли в модели атмосферы. Разница
-        // радиусов иначе уводит выборку неба на километры выше слоя.
+        // относится к ней, а не к радиусу планеты в модели атмосферы.
+        // Разница радиусов иначе уводит выборку неба на километры выше слоя.
         const float deckViewHeightKm = bottomRadiusKm
             + max(length(deckPosKm) - m_planetRadiusKm, 0.05);
 
@@ -270,6 +287,7 @@ partial ShaderResourceGroup PassSrg
         float3 ambientSum = float3(0.0, 0.0, 0.0);
         float3 ambientSunColumn = float3(0.0, 0.0, 0.0);
         float3 ambientAntiColumn = float3(0.0, 0.0, 0.0);
+        float3 irradianceSum = float3(0.0, 0.0, 0.0);
         [unroll]
         for (int e = 0; e < 3; e++)
         {
@@ -282,6 +300,7 @@ partial ShaderResourceGroup PassSrg
                 ambientSum += sampleColor * (bandWeight[e] / 3.0);
                 ambientSunColumn += sampleColor * bandWeight[e] * saturate(azimuthCos[a]);
                 ambientAntiColumn += sampleColor * bandWeight[e] * saturate(-azimuthCos[a]);
+                irradianceSum += sampleColor * (bandWeight[e] * zenithCos[e] / 3.0);
             }
         }
         skyAmbientLuminance = ambientSum * m_skyLightParams.w;
@@ -289,6 +308,9 @@ partial ShaderResourceGroup PassSrg
         // получает тёплую половину неба, вид от солнца - холодную.
         // Без этого тон деки не зависит от азимута.
         skyAmbientSunDelta = (ambientSunColumn - ambientAntiColumn) * (m_skyLightParams.w / 3.0);
+        // Облучённость горизонтальной площадки: интеграл яркости неба по
+        // косинусу зенитного угла. Нужна эталону Ламберта в калибровке.
+        skyIrradiance = 3.14159265 * irradianceSum * m_skyLightParams.w;
 
         // Трансмиссию солнца ищут по зениту точки слоя.
         const float sunZenithCos = dot(m_directionTowardsTheSun, deckUp);
@@ -302,8 +324,8 @@ partial ShaderResourceGroup PassSrg
     // дольше подошвы, далёкое облако в стороне солнца - дольше
     // ближнего. Ниже горизонта точки луч к солнцу упирается в шар, и
     // точка уходит в тень Земли. LUT ниже горизонта даёт цвет кромки,
-    // поэтому тень задают отдельно. Полутень - угловой диаметр диска с
-    // рефракцией, около 0.6 градуса.
+    // поэтому тень задают отдельно. Полутень - угловой радиус диска с
+    // запасом на рефракцию; его берут из направленного света.
     float3 GetSunTransmittanceAt(float3 worldPosKm)
     {
         if (m_skyLightParams.z < 0.5)
@@ -318,7 +340,7 @@ partial ShaderResourceGroup PassSrg
         const float sunZenithCos = dot(m_directionTowardsTheSun, worldPosKm / radiusKm);
         const float horizonCos = -sqrt(max(0.0, 1.0 - (bottomRadiusKm * bottomRadiusKm) / (viewHeightKm * viewHeightKm)));
         const float elevationAboveHorizon = asin(clamp(sunZenithCos, -1.0, 1.0)) - asin(clamp(horizonCos, -1.0, 1.0));
-        const float shadow = smoothstep(-0.0052, 0.0052, elevationAboveHorizon);
+        const float shadow = smoothstep(-m_sunLightParams.x, m_sunLightParams.x, elevationAboveHorizon);
         const float2 uv = SunTransmittanceLutUv(viewHeightKm, max(sunZenithCos, horizonCos + 1e-4),
             bottomRadiusKm, topRadiusKm);
         return m_skyTransmittanceLUT.SampleLevel(ClampLinearSampler, uv, 0).rgb * shadow;
@@ -337,12 +359,13 @@ partial ShaderResourceGroup PassSrg
         const float3 ambientColor = lerp(constantColor, directionalColor, m_skyLightParams.z);
         // Сумеречный пол: после захода LUT неба чёрный, но дека ещё
         // ловит свет верхней атмосферы, и тень остаётся различимой. Пол
-        // задают в единицах сцены: он не следует масштабу света неба.
-        const float3 twilightFloor = float3(0.012, 0.017, 0.028);
+        // задают в единицах сцены, поэтому масштабируют яркостью неба:
+        // тусклое солнце даёт и тусклый пол.
+        const float3 twilightFloor = float3(0.012, 0.017, 0.028) * m_sunLightParams.y;
         const float3 litAmbient = max(ambientColor, twilightFloor);
         // Основание видит тёмную землю и нижнюю часть облака, поэтому
         // получает половину яркости вершины.
-        return m_sCoef * lerp(litAmbient * 0.5, litAmbient, saturate(heightFraction));
+        return m_sCoef * lerp(litAmbient * 0.5, litAmbient, saturate(heightFraction)) * m_cloudRadianceScale;
     }
 
     // Should be called once per pixel.
@@ -624,7 +647,7 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         const float powderSugar = lerp(1.0, powderFactor, powderWeight);
 
         const float powB = powABC.y;
-        const float scatteringContribution = PassSrg::m_sCoef * powB;
+        const float scatteringContribution = PassSrg::m_sCoef * powB * PassSrg::m_cloudRadianceScale;
 
         const float powC = powABC.z;
         const float dualLobeHG = PassSrg::CalcDualLobePhaseFunction(viewDirection, powC, N == 0 && PassSrg::m_debugMode != 8u);
@@ -644,7 +667,8 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     const float3 upDirection = normalize(rayWorldPosKm);
     const float sunCosine = saturate(dot(upDirection, directionTowardsTheSun));
     const float heightFraction = saturate(PassSrg::GetHeightFraction(rayWorldPosKm));
-    luminance += PassSrg::m_sCoef * sunColor * (0.5 * GroundAlbedo / 3.14159265 * sunCosine * (1.0 - heightFraction));
+    luminance += PassSrg::m_sCoef * sunColor * (0.5 * GroundAlbedo / 3.14159265 * sunCosine * (1.0 - heightFraction))
+        * PassSrg::m_cloudRadianceScale;
     return luminance;
 }
 
@@ -994,8 +1018,35 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // координатам камеры.
     float3 skyAmbientLuminance;
     float3 skyAmbientSunDelta;
+    float3 skyIrradiance;
     float3 sunTransmittance;
-    PassSrg::GetSkyLighting(interInfo.m_cameraPositionKm, interInfo.m_rayDirection, skyAmbientLuminance, skyAmbientSunDelta, sunTransmittance);
+    PassSrg::GetSkyLighting(interInfo.m_cameraPositionKm, interInfo.m_rayDirection, skyAmbientLuminance, skyAmbientSunDelta,
+        skyIrradiance, sunTransmittance);
+
+    // Отладка r_cloudscapeVolumeMarchDebug 11 - калибровка яркости. Полоса
+    // 0 - эталон: белая матовая поверхность с альбедо 0.9 в середине слоя
+    // под тем же солнцем и небом. Полоса 1 - обычный марш без воздушной
+    // перспективы. Ниже - опорные константы 0.125, 0.25, 0.5 и 1. Освещённая
+    // вершина толстого облака должна совпасть с эталоном.
+    if (PassSrg::m_debugMode == 11u)
+    {
+        const int band = int(pixLoc.y / 120.0);
+        if (band == 0)
+        {
+            const float3 deckPosKm = PassSrg::GetDeckPoint(interInfo.m_cameraPositionKm, interInfo.m_rayDirection,
+                PassSrg::m_skyLightParams.x);
+            const float sunUpCos = dot(PassSrg::m_directionTowardsTheSun, normalize(deckPosKm));
+            const float3 sunIrradiance = PassSrg::GetScaledSunColor() * sunTransmittance * saturate(sunUpCos);
+            result.m_color = float4((sunIrradiance + skyIrradiance) * (0.9 / 3.14159265), 1.0);
+            return result;
+        }
+        if (band >= 2)
+        {
+            const float reference = band == 2 ? 0.125 : band == 3 ? 0.25 : band == 4 ? 0.5 : 1.0;
+            result.m_color = float4(reference, reference, reference, 1.0);
+            return result;
+        }
+    }
 
     // Отладка r_cloudscapeVolumeMarchDebug 7 - «лист проб»: полосы кадра
     // выводят свет неба (ambient), цвет солнца с трансмиссией и опорные

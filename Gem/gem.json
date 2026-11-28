@@ -23,7 +23,9 @@
     "icon_path": "",
     "requirements": "",
     "documentation_url": "",
-    "dependencies": [],
+    "dependencies": [
+        "SkyAtmosphere"
+    ],
     "repo_uri": "",
     "compatible_engines": [],
     "engine_api_dependencies": [],

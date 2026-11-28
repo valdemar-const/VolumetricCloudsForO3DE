@@ -8,11 +8,14 @@
 #pragma once
 
 #include <AzCore/Component/Component.h>
+#include <AzCore/Component/TickBus.h>
 #include <AzCore/Component/TransformBus.h>
 
 #include <Atom/RPI.Public/ViewportContextBus.h>
 #include <Atom/RPI.Reflect/Image/StreamingImageAsset.h>
 #include <AtomLyIntegration/CommonFeatures/CoreLights/DirectionalLightBus.h>
+
+#include <SkyAtmosphere/SkyAtmosphereBus.h>
 
 #include <VolumetricClouds/VolumetricCloudsBus.h>
 #include <VolumetricClouds/CloudTextureProviderBus.h>
@@ -46,6 +49,11 @@ namespace VolumetricClouds
         // to define the color of the sun light and direction-towards-the-sun.
         AZ::EntityId m_sunEntity;
 
+        // An entity with a Sky Atmosphere Component. It is the source of the
+        // planet radius, the atmosphere geometry and the sky scale, and the
+        // sun light intensity becomes the sun illuminance of the clouds.
+        AZ::EntityId m_atmosphereEntity;
+
         AZ::Data::Asset<AZ::RPI::StreamingImageAsset> m_weatherMap;
 
         CloudscapeShaderConstantData m_shaderConstantData;
@@ -57,6 +65,7 @@ namespace VolumetricClouds
         , private AZ::Data::AssetBus::Handler
         , private AZ::TransformNotificationBus::Handler // To detect changes in Sun direction.
         , private AZ::RPI::ViewportContextIdNotificationBus::Handler
+        , private AZ::TickBus::Handler // To re-read the linked atmosphere and sun light.
         , public VolumetricCloudsRequestBus::Handler
     {
     public:
@@ -131,6 +140,16 @@ namespace VolumetricClouds
         void FetchAllSunLightData();
         void NotifySunLightDataChanged();
 
+        // Читает у связанных сущностей данные, которых нет в настройках
+        // компонента: геометрию и яркость неба, свет солнца. Возвращает
+        // true, когда данные изменились.
+        bool RefreshEnvironmentData(float deltaTime);
+
+        //////////////////////////////////////////////////////////////////////
+        //! AZ::TickBus interface implementation
+        void OnTick(float deltaTime, AZ::ScriptTimePoint time) override;
+        //////////////////////////////////////////////////////////////////////
+
         // A helper function that makes sure the shader constant data
         // make sense and are clamped within good boundaries before being sent to the
         // feature processor.
@@ -172,6 +191,12 @@ namespace VolumetricClouds
         CloudscapeFeatureProcessor* m_cloudscapeFeatureProcessor = nullptr;
 
         AZ::Render::DirectionalLightConfigurationChangedEvent::Handler m_directionalLightConfigChangedEventHandler;
+
+        // Время ожидания активации сущности атмосферы и признак: о неверной
+        // ссылке предупредили.
+        float m_atmosphereWaitSeconds = 0.0f;
+        bool m_atmosphereLinkWarned = false;
+        bool m_sunMismatchWarned = false;
     };
 
 } // namespace VolumetricClouds

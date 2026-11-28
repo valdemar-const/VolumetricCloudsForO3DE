@@ -51,6 +51,12 @@ namespace VolumetricClouds
         float m_phaseBackLobeG = -0.05f;
         float m_phaseBackLobeWeight = 0.75f;
 
+        // Множитель света облака: прямого солнца, неба и земли. Ослабление
+        // не меняет. Калибруют по эталону Ламберта (режим отладки 11):
+        // освещённая вершина толстого облака равна белой поверхности с
+        // альбедо 0.9 под тем же солнцем и небом.
+        float m_radianceScale = 1.0f;
+
         // These are the a, b, c coefficients that will be used
         // to modulate each multi scaterring octave of light contribution
         // as proposed in the paper "Oz: The Great and Volumetric"

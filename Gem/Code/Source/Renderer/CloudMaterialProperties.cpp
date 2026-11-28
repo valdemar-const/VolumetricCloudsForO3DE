@@ -36,6 +36,7 @@ namespace VolumetricClouds
                 ->Field("HenyeyGreensteinG", &CloudMaterialProperties::m_henyeyGreensteinG)
                 ->Field("PhaseBackLobeG", &CloudMaterialProperties::m_phaseBackLobeG)
                 ->Field("PhaseBackLobeWeight", &CloudMaterialProperties::m_phaseBackLobeWeight)
+                ->Field("RadianceScale", &CloudMaterialProperties::m_radianceScale)
                 ->Field("AttenuationA", &CloudMaterialProperties::m_multiScatteringA)
                 ->Field("ContributionB", &CloudMaterialProperties::m_multiScatteringB)
                 ->Field("ExcentricityAttenuationC", &CloudMaterialProperties::m_multiScatteringC)
@@ -65,6 +66,11 @@ namespace VolumetricClouds
                     ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudMaterialProperties::m_phaseBackLobeWeight, "Back Lobe Weight", "Share of the backward lobe in the dual-lobe phase function. Lower values give a brighter silver lining when looking towards the sun.")
                         ->Attribute(AZ::Edit::Attributes::Min, 0.0)
                         ->Attribute(AZ::Edit::Attributes::Max, 1.0)
+                    ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudMaterialProperties::m_radianceScale, "Radiance Scale", "Multiplier of the cloud light from the sun, the sky and the ground. It does not change the cloud opacity. Calibrate it with the debug view 11: a sunlit top of a thick cloud must match a white Lambertian surface of albedo 0.9.")
+                        ->Attribute(AZ::Edit::Attributes::Min, 0.1)
+                        ->Attribute(AZ::Edit::Attributes::Max, 4.0)
+                        ->Attribute(AZ::Edit::Attributes::Step, 0.01f)
+                        ->Attribute(AZ::Edit::Attributes::Decimals, 2)
                     ->ClassElement(AZ::Edit::ClassElements::Group, "Multiple Scattering Constants")
                     ->Attribute(AZ::Edit::Attributes::AutoExpand, true)
                         ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudMaterialProperties::m_multiScatteringA, "a", "Octave Attenuation factor that affects the optical depth in Beer's Law evaluation. Default is 0.5")
@@ -106,6 +112,7 @@ namespace VolumetricClouds
                AZ::IsClose(m_henyeyGreensteinG, rhs.m_henyeyGreensteinG) &&
                AZ::IsClose(m_phaseBackLobeG, rhs.m_phaseBackLobeG) &&
                AZ::IsClose(m_phaseBackLobeWeight, rhs.m_phaseBackLobeWeight) &&
+               AZ::IsClose(m_radianceScale, rhs.m_radianceScale) &&
                AZ::IsClose(m_multiScatteringA, rhs.m_multiScatteringA) &&
                AZ::IsClose(m_multiScatteringB, rhs.m_multiScatteringB) &&
                AZ::IsClose(m_multiScatteringC, rhs.m_multiScatteringC)
