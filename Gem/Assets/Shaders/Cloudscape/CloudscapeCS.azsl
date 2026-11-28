@@ -1100,9 +1100,13 @@ static const bool SubPixelRayJitter = false;
 // ближней. Постоянный по пикселю сдвиг при шаге не меньше вокселя даёт
 // неподвижный узор точек на кромках: история его не усредняет.
 static const bool FrameJitterFar = true;
-// Сдвиг старта по номеру блока марша и последовательности золотого
-// сечения по кадрам. false - шум по координате пикселя.
+// Сдвиг старта по номеру блока марша и четвертям шага по проходам\n// пикселя. false - шум по координате пикселя.
 static const bool BlockJitter = true;
+// Шаг марша у камеры пропорционален расстоянию: след шага на экране
+// постоянный. false - шаг не меньше 25 м от самой камеры.
+static const bool NearRelativeStep = true;
+static const float NearStepFraction = 0.1;
+static const float NearStepMinKm = 0.002;
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
 static const float DetailMipBoost = 1.5;
 // Зона солнца: доля каймы в фазе. От SunZoneShareLow до SunZoneShareHigh
@@ -1269,11 +1273,14 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // Марш считает пиксель через один по каждой оси. Шум Хименеса подобран
     // для соседних пикселей; на решётке с шагом 2 он даёт диагональные
     // полосы, и сдвиг по кадрам двигает те же полосы. В режиме BlockJitter
-    // шум берут по номеру блока, а по кадрам добавляют золотое сечение:
-    // каждый луч проходит равномерно распределённые сдвиги.
+    // шум берут по номеру блока и положению пикселя в блоке. Пиксель
+    // получает пробу раз в 4 кадра; за цикл он проходит четыре четверти
+    // шага. Среднее сдвига у всех пикселей одно, и неподвижной сетки
+    // блоков 2×2 нет: последовательность по общему номеру кадра давала
+    // каждому пикселю блока своё среднее.
     const float jitterFrame = BlockJitter
-        ? frac(GetJitterOffset(floor(pixLoc / float(CloudBlockSize))) * 0.5 + 0.5
-            + 0.61803398875 * float(PassSrg::m_pixelIndex4x4))
+        ? frac(GetJitterOffset(floor(pixLoc / float(CloudBlockSize)) + 7.0 * float(PassSrg::m_pixelIndex4x4 & 3u)) * 0.5 + 0.5
+            + 0.25 * float(PassSrg::m_pixelIndex4x4 >> 2))
         : GetJitterOffset(pixLoc + 5.588238 * float(PassSrg::m_pixelIndex4x4)) * 0.5 + 0.5;
     const float jitterPixel = GetJitterOffset(pixLoc) * 0.5 + 0.5;
     const float jitterNear = SunZoneJitter
@@ -1325,6 +1332,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const float distanceFromCameraKm = distanceToInnerSphereKm + t;
         const float growth = saturate(distanceFromCameraKm / stepGrowthDistanceKm);
         float stepSizeKm = lerp(nearStepSizeKm, farStepSizeKm, growth * growth);
+        // У камеры шаг не больше доли расстояния: шаг 25 м у границы среды
+        // в метре от камеры берёт плотность то внутри, то снаружи среды по
+        // сдвигу старта, и пиксели блока 2×2 расходятся в шахматку.
+        stepSizeKm = NearRelativeStep ? min(stepSizeKm, max(NearStepMinKm, NearStepFraction * distanceFromCameraKm)) : stepSizeKm;
         if (isEmptySpace)
         {
             // Луч вдоль слоя длиной 200-300 км получает шаг в несколько км и

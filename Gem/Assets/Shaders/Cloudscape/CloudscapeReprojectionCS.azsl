@@ -55,6 +55,12 @@ static const float HistoryClipSigma = 2.5;
 // линейной разнице яркости у солнца выбирает одну пробу из четырёх, и
 // кромка идёт блоками 2×2. Код оставлен для анализа.
 static const bool HdrResolve = true;
+// Вес HdrWeight при смешении истории с новой пробой. Вес тянет смесь к
+// тёмному значению: при входе в светлую среду у солнца тёмная история
+// неба держится десятки кадров, и диагональ блока 2×2 с прежней пробой
+// даёт шахматку. false - линейное смешение; истории ограничены
+// границами по пробам, и яркая проба уже не проходит в неё целиком.
+static const bool HdrBlendHistory = true;
 // Ширина границ истории зависит от сдвига кадра в пикселях. В покое
 // перенос точен, и широкие границы не режут блик. В движении перенос
 // неточен, и узкие границы гасят шлейф.
@@ -62,6 +68,10 @@ static const float HistoryClipSigmaRest = 2.5;
 static const float HistoryClipSigmaMotion = 1.0;
 static const float ClipMotionStartPx = 0.5;
 static const float ClipMotionEndPx = 2.0;
+// Та же смена ширины по относительному изменению расстояния до ближней
+// границы облака за кадр: 0.5 % - покой, 2 % - движение.
+static const float ClipDepthChangeStart = 0.005;
+static const float ClipDepthChangeEnd = 0.02;
 
 // --- Смесь проб, OwnSampleHistory = false ---
 // Доли нового сэмпла для ближнего облака: пикселя марша и остальных
@@ -192,6 +202,10 @@ float4 UpsampleTraceHdr(int2 t0, int2 traceDims, float2 tf)
 // пробу в историю целиком, и яркая кромка мерцает с периодом цикла проб.
 float4 BlendHdr(float4 history, float4 fresh, float blend)
 {
+    if (!HdrBlendHistory)
+    {
+        return lerp(history, fresh, blend);
+    }
     const float wh = (1.0 - blend) * HdrWeight(history);
     const float ws = blend * HdrWeight(fresh);
     return (history * wh + fresh * ws) / max(wh + ws, 0.000001);
@@ -220,7 +234,7 @@ float4 SampleHistoryBilinear(uint index, float2 pixelPos, int2 dims)
 // блока - со смесью проб соседних блоков.
 float4 ResolveByUpsample(int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 pixelLoc,
     float4 centerColor, float centerDepth, bool isTracedPixel, bool isHistoryValid,
-    float2 pixelPosPrev, float4 history)
+    float2 pixelPosPrev, float4 history, float frontDepthChange)
 {
     // Границы значений истории: среднее +- сигма сэмплов этого кадра
     // в блоках 3x3 (Salvi 2016). Границы min/max расширяет любой шумный
@@ -244,7 +258,8 @@ float4 ResolveByUpsample(int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 
     const float2 shiftPx = pixelPosPrev - (float2(pixelLoc) + 0.5);
     const float clipSigma = HdrResolve
         ? lerp(HistoryClipSigmaRest, HistoryClipSigmaMotion,
-            smoothstep(ClipMotionStartPx, ClipMotionEndPx, length(shiftPx)))
+            max(smoothstep(ClipMotionStartPx, ClipMotionEndPx, length(shiftPx)),
+                smoothstep(ClipDepthChangeStart, ClipDepthChangeEnd, frontDepthChange)))
         : HistoryClipSigma;
     // Нижнюю границу не опускают ниже нуля: яркость и непрозрачность
     // неотрицательны. С границей ниже нуля ясный пиксель рядом с ярким
@@ -386,6 +401,14 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     const float2 uvPrev = ndcPrev * float2(0.5, -0.5) + 0.5;
     const float2 pixelPosPrev = uvPrev * float2(texDims);
 
+    // Относительное изменение расстояния до ближней границы облака за
+    // кадр. Сдвиг пикселя его не видит: у точки схода движения сдвиг
+    // нулевой, а среда у камеры при входе в облако меняется целиком.
+    const float3 frontPosWS = ViewSrg::m_worldPosition + rayDirection * (center.m_frontDepthKm * 1000.0);
+    const float frontWPrev = mul(ViewSrg::m_viewProjectionPrevMatrix, float4(frontPosWS - PassSrg::m_originShiftDeltaM, 1.0)).w;
+    const float frontWCur = mul(ViewSrg::m_viewProjectionMatrix, float4(frontPosWS, 1.0)).w;
+    const float frontDepthChange = abs(frontWPrev - frontWCur) / max(frontWCur, 1.0);
+
     bool isHistoryValid = (clipPosPrev.w > 0.0) &&
         all(pixelPosPrev >= 0.0) && all(pixelPosPrev < float2(texDims));
 
@@ -401,7 +424,7 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
         ? ResolveByOwnSample(previousIndex, texDims, traceDims, tracedOffset, pixelLoc, center.m_color,
             center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history)
         : ResolveByUpsample(blockLoc, traceDims, tracedOffset, pixelLoc, center.m_color,
-            center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history);
+            center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history, frontDepthChange);
 
     PassSrg::m_cloudscapeTexture[currentIndex][pixelLoc] = result;
 }
