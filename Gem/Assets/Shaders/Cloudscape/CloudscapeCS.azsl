@@ -52,6 +52,18 @@ static const float BodyDensity = 0.05;
 // из такого облака пиксель непрозрачен. Ореол и выеденный эрозией край
 // её не достигают и остаются прозрачными.
 static const float OpaqueEnvelopeDensity = 0.07;
+// Переключатель анализа: принудительная непрозрачность на выходе из тела.
+// true — после выхода из оболочки альфа равна единице, яркость делят на
+// вес пути. Правило нужно оптически тонкой среде (τ тела 3-9): без него
+// сквозь тело виден фон. В плотной среде непрозрачность получается из
+// экстинкции. Деление на вес пути переносит свет всей толщи на пиксель
+// поверхности: основание получает яркость освещённой середины облака.
+static const bool ForcedOpaqueExit = true;
+// Доля обесцвечивания цвета солнца на октаву многократного рассеяния.
+// Капли рассеивают все длины волн одинаково: цвет старших октав равен цвету
+// солнца, физическое значение — 0. Обесцвеченный закатный свет в тенях
+// даёт серый тон.
+static const float OctaveDesaturation = 0.4;
 // Шаг градиента для нормали поверхности, км.
 static const float NormalOffsetKm = 0.025;
 
@@ -730,6 +742,93 @@ float SampleSkyVisibility(float3 posKm, float3 normal, float distanceKm, float m
     return visibility * 0.25;
 }
 
+// ---- Многократное рассеяние тела: диффузия в плоском слое ----
+//
+// Октавы Wrenninge знают только оптическую толщу до солнца τs и теряют
+// зависимость от угла солнца к поверхности. Против точного решения
+// Чандрасекара для полубесконечного слоя (Tools/Bench/octave_fit.py)
+// октавы Hello дают 38 % яркости бока на солнце и 66 % пологой вершины.
+// Подбор их параметров ошибку ниже 37 % не опускает: тело облака тусклее
+// физического в 1.5-2.6 раза, и белая палуба выходит серой.
+//
+// Тело освещают как плоский слой толщины τ0 по нормали. Средняя
+// диффузная яркость на глубине τ от освещённой грани (Эддингтон, условия
+// Маршака, ω = 1, изотропная фаза):
+//     I0 = -b e^(-τ/μ) + c1 τ + c0,
+//     c1 = -(b (1 - e0) + a (1 + e0)) / (τ0 + 4/3),  c0 = a + b + 2/3 c1,
+// e0 = e^(-τ0/μ), μ — косинус угла солнца к нормали. Коэффициенты у грани
+// a, b подобраны по точному решению (Tools/Bench/ms_fit.py: ошибка 0.9 %);
+// у Эддингтона они равны 2μ и 3μ². Против Монте-Карло (slab_mc.py,
+// slab_model.py --hybrid) ошибка отражения и пропускания при τ0 ≥ 2 не
+// больше 9 %, у тонких слоёв (τ0 ≤ 1) яркость ниже на 15-27 %. Пропускание
+// сквозь тонкое тело — свет на теневой стороне там, где тело утончилось.
+static const bool DiffusionMultipleScattering = true;
+// Смещение проб нормали: масштаб длины диффузии, а не детали эрозии.
+// Нормаль градиента 25 м — шум края оболочки (схема SurfaceLight).
+static const float DiffusionNormalOffsetKm = 0.1;
+// Нижний предел косинуса солнца к нормали: бок вдоль солнца плоский слой
+// не описывает, свет туда приходит из освещённой вершины.
+static const float DiffusionMinCosine = 0.15;
+// Толщина плоского слоя дальних облаков по нормали.
+static const float DiffusionFlatThickness = 16.0;
+
+float DiffusionSource(float tau, float tau0, float mu)
+{
+    const float a = 0.1025 + mu * (2.1799 - 0.1908 * mu);
+    const float b = -0.1154 + mu * (-0.0379 + 3.3710 * mu);
+    const float e0 = exp(-tau0 / mu);
+    const float c1 = -(b * (1.0 - e0) + a * (1.0 + e0)) / (tau0 + 4.0 / 3.0);
+    const float c0 = a + b + (2.0 / 3.0) * c1;
+    return max(0.0, -b * exp(-tau / mu) + c1 * tau + c0);
+}
+
+// Плотность для диффузионных величин: объём без детали эрозии сглажен по
+// вокселю 78 м и неподвижен в мире, поэтому нормаль и толщина не дрожат
+// от кадра к кадру. Без объёма — оболочка тела.
+float SampleDiffusionDensity(float3 posKm, float distanceKm)
+{
+    if (PassSrg::m_volumeEnabled != 0u)
+    {
+        return SampleVolumeDensity(posKm, distanceKm);
+    }
+    float marchDensity;
+    float bodyDensity;
+    float lightDensity;
+    SampleCloudDensityBoth(posKm, PassSrg::m_uvwScale, 2.0, PassSrg::GetHeightFraction(posKm), false, 0.0,
+        marchDensity, bodyDensity, lightDensity);
+    return bodyDensity;
+}
+
+float3 SampleDiffusionNormal(float3 posKm, float distanceKm, float3 fallbackNormal)
+{
+    static const float3 Tetra[4] = { float3(1.0, 1.0, 1.0), float3(1.0, -1.0, -1.0),
+        float3(-1.0, 1.0, -1.0), float3(-1.0, -1.0, 1.0) };
+    float3 gradient = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        gradient += Tetra[i] * SampleDiffusionDensity(posKm + Tetra[i] * DiffusionNormalOffsetKm, distanceKm);
+    }
+    const float gradientLength = length(gradient);
+    return gradientLength > 1e-4 ? -gradient / gradientLength : fallbackNormal;
+}
+
+// Оптическая толща тела по нормали внутрь (30 м - 1.4 км). Отсчёт
+// представляет промежуток от предыдущего.
+float SampleDiffusionThickness(float3 posKm, float3 normal, float distanceKm)
+{
+    static const float SampleKm[4] = { 0.03, 0.09, 0.27, 0.81 };
+    static const float SpanKm[4] = { 0.06, 0.12, 0.36, 0.9 };
+    const float extinction = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
+    float opticalDepth = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        opticalDepth += SampleDiffusionDensity(posKm - normal * SampleKm[i], distanceKm) * SpanKm[i] * extinction;
+    }
+    return opticalDepth;
+}
+
 
 // This function is based on three recommendations:
 // 1- From "Oz: The Great and Volumetric"
@@ -745,8 +844,12 @@ float SampleSkyVisibility(float3 posKm, float3 normal, float distanceKm, float m
 // silverLuminance - часть возвращённого света, которую дала серебряная
 // кайма. Кайма - однократное рассеяние в тонком месте, поэтому вызывающий
 // код снимает её с непрозрачной доли пикселя.
+// diffusionCosine, diffusionThickness - косинус солнца к нормали тела и
+// толщина тела по нормали. При useDiffusion старшие порядки рассеяния
+// даёт DiffusionSource вместо октав 1..N-1.
 float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3 viewDirection, float3 sunTransmittance,
-    float3 cameraPositionKm, out float3 silverLuminance, out float diffuseTransmittance)
+    float3 cameraPositionKm, out float3 silverLuminance, out float diffuseTransmittance,
+    bool useDiffusion, float diffusionCosine, float diffusionThickness)
 {
     silverLuminance = 0.0;
     diffuseTransmittance = 0.0;
@@ -901,7 +1004,8 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     // Доля света солнца, дошедшая до точки по всем октавам рассеяния:
     // ею тенят диффузную поверхность непрозрачного тела.
     float diffuseWeightSum = 0.0;
-    for (int N = 0; N < MAX_OCTAVES; N++)
+    const int octaveCount = useDiffusion ? 1 : MAX_OCTAVES;
+    for (int N = 0; N < octaveCount; N++)
     {
         // Beer Law
         const float powA = powABC.x;
@@ -912,8 +1016,10 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         // Эффект powder (Schneider 2015): у края облака свет ещё не набрал
         // рассеяния внутрь, и край со стороны солнца темнее середины.
         // Против солнца эффект не виден, поэтому вес зависит от угла.
+        // Диффузионный член сам убывает к освещённой грани: порошок там
+        // посчитал бы этот эффект второй раз.
         const float powderFactor = 1.0 - exp(-2.0 * powA * opticalDepth);
-        const float powderSugar = lerp(1.0, powderFactor, powderWeight);
+        const float powderSugar = useDiffusion ? 1.0 : lerp(1.0, powderFactor, powderWeight);
 
         const float powB = powABC.y;
         const float scatteringContribution = PassSrg::m_sCoef * powB * PassSrg::m_cloudRadianceScale;
@@ -923,7 +1029,7 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         const float dualLobeHG = PassSrg::CalcDualLobePhaseFunction(viewDirection, powC,
             N == 0 && PassSrg::m_debugMode != 8u, silverShare);
 
-        const float3 octaveSunColor = lerp(sunColor, sunLuma.xxx, 0.4 * N);
+        const float3 octaveSunColor = lerp(sunColor, sunLuma.xxx, OctaveDesaturation * N);
         const float3 octaveLuminance = scatteringContribution * octaveSunColor * dualLobeHG * (attenuatedTransmittance * powderSugar);
         luminance += octaveLuminance; 
         silverLuminance += octaveLuminance * silverShare;
@@ -931,6 +1037,19 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         powABC *= abc;
     }
     diffuseTransmittance /= max(diffuseWeightSum, 1e-5);
+
+    if (useDiffusion)
+    {
+        // Глубина от освещённой грани по нормали - τs, сведённая к нормали.
+        // На теневой стороне τs идёт сквозь тело к освещённой грани, и
+        // глубина равна толщине: проба видит пропущенный свет.
+        const float mu = max(abs(diffusionCosine), DiffusionMinCosine);
+        const float tau0 = max(diffusionThickness, 1e-3);
+        const float tau = min(mu * opticalDepth, tau0);
+        const float source = DiffusionSource(tau, tau0, mu);
+        // Цвет нейтрален: капли рассеивают все длины волн одинаково.
+        luminance += PassSrg::m_sCoef * PassSrg::m_cloudRadianceScale * sunColor * (source * INV_4PI);
+    }
 
     // Свет, отражённый землёй, подсвечивает основание облака снизу.
     // Яркость земли по Ламберту: albedo * E * cos / pi; изотропная фаза
@@ -1181,8 +1300,12 @@ float3 FlatSampleLuminance(float3 samplePosKm, float3 rayDirection, float litFra
     const float lightStepSizeKm = PassSrg::m_cloudSlabThicknessKm / (3.0 * 63.0);
     float3 silverLuminance = 0.0;
     float diffuseTransmittance = 0.0;
+    // Дальний слой - вершины палубы: нормаль вверх, толщина постоянная.
+    // Тот же диффузионный член, что у марша, не даёт ступени яркости на
+    // стыке марша и слоя.
     const float3 directLuminance = GetMultiScatteredLuminance(litPosKm, lightStepSizeKm, rayDirection,
-        PassSrg::GetSunTransmittanceAt(litPosKm), cameraPositionKm, silverLuminance, diffuseTransmittance);
+        PassSrg::GetSunTransmittanceAt(litPosKm), cameraPositionKm, silverLuminance, diffuseTransmittance,
+        DiffusionMultipleScattering, dot(normalize(litPosKm), PassSrg::m_directionTowardsTheSun), DiffusionFlatThickness);
     // Непрозрачность текселя - доля покрытия колонок, а кромки облаков
     // меньше текселя. Кайма - однократное рассеяние тонкого места, и в
     // карту она не входит. Без множителя Ламберта дальние облака при
@@ -1334,10 +1457,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     result.m_meanDepthKm = 1000.0;
     // Пробы (режимы от 7) выводят без воздушной перспективы: дымка на
     // глубине в тысячу километров обесцвечивает показания. Режимы 26, 28,
-    // 30 и 31 глубину оставляют: перенесённая история при нулевой глубине
+    // 30-32 глубину оставляют: перенесённая история при нулевой глубине
     // даёт точечный узор, и признак поверхности нельзя прочитать.
     if (PassSrg::m_debugMode >= 7u && PassSrg::m_debugMode != 26u && PassSrg::m_debugMode != 28u
-        && PassSrg::m_debugMode != 30u && PassSrg::m_debugMode != 31u)
+        && PassSrg::m_debugMode != 30u && PassSrg::m_debugMode != 31u && PassSrg::m_debugMode != 32u)
     {
         result.m_frontDepthKm = 0.0;
         result.m_meanDepthKm = 0.0;
@@ -1568,6 +1691,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // до неё, затем видимость неба, умноженная на отношение облучённости
     // нормали к облучённости вдоль взгляда.
     float ambientModulation = 1.0;
+    // Диффузионные величины видимого тела: косинус солнца к гладкой
+    // нормали и толщина тела по ней (DiffusionSource).
+    float diffusionCosine = 1.0;
+    float diffusionThickness = 0.0;
     const float3 surfaceDeckPosKm = PassSrg::GetDeckPoint(cameraPositionKm, rayDirection, PassSrg::m_skyLightParams.x);
     float totalTransmittance = 1.0;
 
@@ -1729,7 +1856,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         // найдена крупным шагом пустоты и без возврата обрабатывается сразу.
         if (bodyProcessed && !inBody)
         {
-            if (bodyMaxDensity >= OpaqueEnvelopeDensity)
+            if (ForcedOpaqueExit && bodyMaxDensity >= OpaqueEnvelopeDensity)
             {
                 bodyExitTransmittance = totalTransmittance;
                 break;
@@ -1793,6 +1920,12 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             const float skyVisibility = SampleSkyVisibility(rayWorldPosKm, surfaceNormal, distanceFromCameraKm, mipLevel);
             ambientModulation = 2.0 * saturate(skyVisibility * dot(surfaceSkyRadiance, LumaWeights)
                 / max(dot(skyRadiance, LumaWeights), 1e-5));
+            if (DiffusionMultipleScattering)
+            {
+                const float3 diffusionNormal = SampleDiffusionNormal(rayWorldPosKm, distanceFromCameraKm, surfaceNormal);
+                diffusionCosine = dot(diffusionNormal, PassSrg::m_directionTowardsTheSun);
+                diffusionThickness = SampleDiffusionThickness(rayWorldPosKm, diffusionNormal, distanceFromCameraKm);
+            }
         }
 
         const float stepTransmittance = exp(-eCoef * sampledCloudDensity * stepSizeKm);
@@ -1812,7 +1945,8 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         float diffuseTransmittance = 0.0;
         const float3 sunTransmittanceAtSample = PassSrg::GetSunTransmittanceAt(rayWorldPosKm);
         float3 directLuminance = GetMultiScatteredLuminance(rayWorldPosKm, lightStepSizeKm, rayDirection,
-                sunTransmittanceAtSample, cameraPositionKm, silverLuminance, diffuseTransmittance);
+                sunTransmittanceAtSample, cameraPositionKm, silverLuminance, diffuseTransmittance,
+                DiffusionMultipleScattering && surfaceFound, diffusionCosine, diffusionThickness);
         // Кайма - свет кромки шириной в пару текселей шума. Дальние каскады
         // хранят плотность, сглаженную по вокселю: кромка тоньше вокселя не
         // разрешена. Свет каймы масштабируют отношением ширины кромки к
@@ -1964,7 +2098,8 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // для этой нормали в значении сцены (сравнивают с полосой 0 режима 7).
     if (PassSrg::m_debugMode == 21u || PassSrg::m_debugMode == 22u || PassSrg::m_debugMode == 23u
         || PassSrg::m_debugMode == 24u || PassSrg::m_debugMode == 25u || PassSrg::m_debugMode == 26u
-        || PassSrg::m_debugMode == 28u || PassSrg::m_debugMode == 30u || PassSrg::m_debugMode == 31u)
+        || PassSrg::m_debugMode == 28u || PassSrg::m_debugMode == 30u || PassSrg::m_debugMode == 31u
+        || PassSrg::m_debugMode == 32u)
     {
         // Режим 24 - накопленный свет неба поверхности, 25 - накопленный
         // объёмный свет неба (оба до деления на вес тела и перевода).
@@ -2007,6 +2142,12 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         else if (PassSrg::m_debugMode == 31u)
         {
             result.m_color = float4((ambientModulation * 0.5).xxx, 1.0);
+        }
+        else if (PassSrg::m_debugMode == 32u)
+        {
+            // Режим 32 - диффузионные величины тела: красный - косинус солнца
+            // к гладкой нормали (0.5 + 0.5 cos), зелёный - толщина τ0 / 32.
+            result.m_color = float4(0.5 + 0.5 * diffusionCosine, saturate(diffusionThickness / 32.0), 0.0, 1.0);
         }
         else
         {
