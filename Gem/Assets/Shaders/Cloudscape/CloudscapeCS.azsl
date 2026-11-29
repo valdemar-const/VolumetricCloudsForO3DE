@@ -14,6 +14,10 @@
 #include "CloudscapeCommon.azsli"
 #include "CloudscapeDensity.azsli"
 
+// Плотность с эрозией, с которой проба принадлежит видимому клубу: здесь
+// считают нормаль поверхности и свет неба для неё.
+static const float SurfaceDensity = 0.3;
+static const float3 LumaWeights = float3(0.2126, 0.7152, 0.0722);
 // Переключатель света тела. false - тело задаёт только непрозрачность
 // и тени: непрозрачная доля пикселя светится объёмным светом марша.
 // true - непрозрачную долю заменяет диффузная поверхность: солнце по
@@ -663,6 +667,55 @@ float3 SampleBodyNormal(float3 posKm, float offsetKm, float distanceKm, float mi
     return gradientLength > BodyDensity * 0.05 ? -gradient / gradientLength : fallbackNormal;
 }
 
+// Видимость неба из точки поверхности: среднее exp(-τ) по четырём
+// направлениям полусферы вокруг нормали — сама нормаль и три под 60° к
+// ней — на трёх расстояниях (100 м, 400 м, 1.2 км). Отсчёт представляет
+// промежуток от предыдущего. Среда — световая плотность: та же, что
+// гасит солнце. Бок клуба к открытому небу видит небо, бок к соседнему
+// клубу — нет; без этого члена свет неба на поверхности не зависит от
+// формы, и основание снизу — ровный лист.
+float SampleSkyVisibility(float3 posKm, float3 normal, float distanceKm, float mipLevel)
+{
+    static const float SampleKm[3] = { 0.1, 0.4, 1.2 };
+    static const float SpanKm[3] = { 0.2, 0.4, 1.6 };
+    const float3 tangent = normalize(abs(normal.z) < 0.9 ? cross(normal, float3(0.0, 0.0, 1.0)) : cross(normal, float3(1.0, 0.0, 0.0)));
+    const float3 bitangent = cross(normal, tangent);
+    float3 dirs[4];
+    dirs[0] = normal;
+    dirs[1] = normalize(tangent * 0.866 + normal * 0.5);
+    dirs[2] = normalize(-0.433 * tangent + 0.75 * bitangent + normal * 0.5);
+    dirs[3] = normalize(-0.433 * tangent - 0.75 * bitangent + normal * 0.5);
+    const float extinction = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
+    float visibility = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        float opticalDepth = 0.0;
+        [unroll]
+        for (int j = 0; j < 3; j++)
+        {
+            const float3 probePosKm = posKm + dirs[i] * SampleKm[j];
+            float density;
+            if (PassSrg::m_volumeEnabled != 0u && distanceKm >= VolumeNearBlendEndKm)
+            {
+                density = SampleVolumeDensity(probePosKm, distanceKm);
+            }
+            else
+            {
+                float marchDensity;
+                float bodyDensity;
+                float lightDensity;
+                const float erodedDensity = SampleCloudDensityBoth(probePosKm, PassSrg::m_uvwScale, mipLevel,
+                    PassSrg::GetHeightFraction(probePosKm), true, 0.0, marchDensity, bodyDensity, lightDensity);
+                density = max(erodedDensity, lightDensity);
+            }
+            opticalDepth += density * SpanKm[j] * extinction;
+        }
+        visibility += exp(-opticalDepth);
+    }
+    return visibility * 0.25;
+}
+
 
 // This function is based on three recommendations:
 // 1- From "Oz: The Great and Volumetric"
@@ -781,6 +834,28 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         // нуля при MaxMipLevels 1, и дальние отсчёты снова видели бы
         // сплошную оболочку. Зерно дальних отсчётов усредняют конус и
         // перенос истории.
+    }
+
+    // Дальние отсчёты к солнцу (64, 128, 256, 512 шага — 1.2-9.6 км) читают
+    // объём: тень соседнего облака на этом и свет сквозь толщу своего.
+    // Без них луч видит только 0.6 км: башня не тенит палубу, а основание
+    // под толстым телом светится так же, как у края. Отсчёт представляет
+    // промежуток от предыдущего, его длина равна половине расстояния.
+    if (PassSrg::m_volumeEnabled != 0u)
+    {
+        float farDistanceKm = stepSizeKm * 64.0;
+        for (int farIdx = 0; farIdx < 4; farIdx++)
+        {
+            const float3 farPosKm = rayWorldPosKm + directionTowardsTheSun * farDistanceKm;
+            if (PassSrg::GetHeightFraction(farPosKm) > 1.0)
+            {
+                break;
+            }
+            const float farLightDistanceKm = distance(farPosKm, cameraPositionKm);
+            const float farDensity = SampleVolumeDensity(farPosKm, farLightDistanceKm);
+            opticalDepth += farDensity * farDistanceKm * 0.5 * eCoef;
+            farDistanceKm *= 2.0;
+        }
     }
 
     // Трансмиссия атмосферы: солнце у горизонта тусклее и краснее.
@@ -1244,11 +1319,11 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     result.m_frontDepthKm = 1000.0;
     result.m_meanDepthKm = 1000.0;
     // Пробы (режимы от 7) выводят без воздушной перспективы: дымка на
-    // глубине в тысячу километров обесцвечивает показания. Режимы 26 и 28
-    // глубину оставляют: перенесённая история при нулевой глубине даёт
-    // точечный узор, и признак поверхности нельзя прочитать.
+    // глубине в тысячу километров обесцвечивает показания. Режимы 26, 28,
+    // 30 и 31 глубину оставляют: перенесённая история при нулевой глубине
+    // даёт точечный узор, и признак поверхности нельзя прочитать.
     if (PassSrg::m_debugMode >= 7u && PassSrg::m_debugMode != 26u && PassSrg::m_debugMode != 28u
-        && PassSrg::m_debugMode != 30u)
+        && PassSrg::m_debugMode != 30u && PassSrg::m_debugMode != 31u)
     {
         result.m_frontDepthKm = 0.0;
         result.m_meanDepthKm = 0.0;
@@ -1475,6 +1550,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     float3 surfaceSkyRadiance = float3(0.0, 0.0, 0.0);
     float3 surfaceSunLuminance = float3(0.0, 0.0, 0.0);
     float3 surfaceSkyLuminance = float3(0.0, 0.0, 0.0);
+    // Множитель света неба на пробах тела от видимой поверхности: единица
+    // до неё, затем видимость неба, умноженная на отношение облучённости
+    // нормали к облучённости вдоль взгляда.
+    float ambientModulation = 1.0;
     const float3 surfaceDeckPosKm = PassSrg::GetDeckPoint(cameraPositionKm, rayDirection, PassSrg::m_skyLightParams.x);
     float totalTransmittance = 1.0;
 
@@ -1677,10 +1756,35 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             }
         }
 
+        // Видимая поверхность — первая проба клуба: плотность с эрозией не
+        // ниже SurfaceDensity. Здесь один раз считают нормаль клуба, облучённость
+        // неба для неё и видимость неба сквозь тело. Их отношение к свету неба
+        // вдоль взгляда даёт множитель ambientModulation: свет неба на пробах
+        // тела зависит от того, куда смотрит поверхность.
+        bool surfaceJustFound = false;
+        if (!surfaceFound && sampledErodedDensity >= SurfaceDensity)
+        {
+            surfaceFound = true;
+            surfaceJustFound = true;
+            surfaceNormal = SampleBodyNormal(rayWorldPosKm, max(stepSizeKm * 0.5, NormalOffsetKm), distanceFromCameraKm,
+                mipLevel, -rayDirection);
+            float3 surfaceNormalIrradiance;
+            float3 surfaceUpIrradiance;
+            PassSrg::IntegrateSkyIrradiance(surfaceDeckPosKm, surfaceNormal, surfaceNormalIrradiance, surfaceUpIrradiance);
+            // Нижнюю полусферу поверхности - землю и тело под ней - LUT не
+            // покрывает; её свет равен свету верхней полусферы, а доля
+            // растёт, чем шире поверхность смотрит вниз.
+            const float lowerShare = 0.5 * (1.0 - saturate(dot(surfaceNormal, normalize(surfaceDeckPosKm))));
+            surfaceSkyRadiance = (surfaceNormalIrradiance + lowerShare * surfaceUpIrradiance) * (1.0 / 3.14159265);
+            const float skyVisibility = SampleSkyVisibility(rayWorldPosKm, surfaceNormal, distanceFromCameraKm, mipLevel);
+            ambientModulation = 2.0 * saturate(skyVisibility * dot(surfaceSkyRadiance, LumaWeights)
+                / max(dot(skyRadiance, LumaWeights), 1e-5));
+        }
+
         const float stepTransmittance = exp(-eCoef * sampledCloudDensity * stepSizeKm);
         // Рассеивающая плотность - большая из плотности с эрозией и
         // плотности марша. В клубе обе равны оболочке, в промежутке
-        // остаётся доля ScatterFloor оболочки. Непрозрачность шага ведёт
+        // остаётся доля VoidHaze оболочки. Непрозрачность шага ведёт
         // плотность марша: клуб непрозрачен, промежуток просвечивает.
         const float scatterDensity = max(sampledErodedDensity, sampledCloudDensity);
         const float scatterTransmittance = exp(-eCoef * scatterDensity * stepSizeKm);
@@ -1689,7 +1793,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const bool sunOnly = PassSrg::m_debugMode == 8u || PassSrg::m_debugMode == 10u;
         const float3 ambientLuminance = sunOnly
             ? float3(0.0, 0.0, 0.0)
-            : PassSrg::GetAmbientLightColor(heightFraction, skyRadiance);
+            : PassSrg::GetAmbientLightColor(heightFraction, skyRadiance) * ambientModulation;
         float3 silverLuminance = 0.0;
         float diffuseTransmittance = 0.0;
         const float3 sunTransmittanceAtSample = PassSrg::GetSunTransmittanceAt(rayWorldPosKm);
@@ -1712,35 +1816,15 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const float3 integScatt = (luminance - luminance * scatterTransmittance) / eCoef;
         totalColor += totalTransmittance * integScatt;
 
-        // Тело: вход отмечают один раз. В схеме SurfaceLight здесь же
-        // находят нормаль поверхности - градиент плотности с эрозией - и
-        // свет поверхности: облучённость неба для этой нормали и солнце по
-        // закону Ламберта с долей света, дошедшей до поверхности через тело
+        // Схема SurfaceLight: солнце на видимой поверхности по закону Ламберта
+        // с нормалью клуба и долей света, дошедшей до поверхности через тело
         // по всем октавам рассеяния.
-        if (inBody)
+        if (SurfaceLight && surfaceJustFound)
         {
-            bodyProcessed = true;
-            if (!surfaceFound)
-            {
-                surfaceFound = true;
-                if (SurfaceLight)
-                {
-                    surfaceNormal = SampleBodyNormal(rayWorldPosKm, max(stepSizeKm * 0.5, NormalOffsetKm), distanceFromCameraKm,
-                        mipLevel, -rayDirection);
-                    float3 surfaceNormalIrradiance;
-                    float3 surfaceUpIrradiance;
-                    PassSrg::IntegrateSkyIrradiance(surfaceDeckPosKm, surfaceNormal, surfaceNormalIrradiance, surfaceUpIrradiance);
-                    // Нижнюю полусферу поверхности - землю и тело под ней - LUT не
-                    // покрывает; её свет равен свету верхней полусферы, а доля
-                    // растёт, чем шире поверхность смотрит вниз.
-                    const float lowerShare = 0.5 * (1.0 - saturate(dot(surfaceNormal, normalize(surfaceDeckPosKm))));
-                    surfaceSkyRadiance = (surfaceNormalIrradiance + lowerShare * surfaceUpIrradiance) * (1.0 / 3.14159265);
-                    const float3 sunIrradiance = PassSrg::GetScaledSunColor() * sunTransmittanceAtSample;
-                    surfaceSunLuminance = sunIrradiance * diffuseTransmittance
-                        * saturate(dot(surfaceNormal, PassSrg::m_directionTowardsTheSun)) * (SurfaceAlbedo / 3.14159265) * eCoef;
-                    surfaceSkyLuminance = sunOnly ? float3(0.0, 0.0, 0.0) : PassSrg::GetSurfaceAmbient(surfaceSkyRadiance);
-                }
-            }
+            const float3 sunIrradiance = PassSrg::GetScaledSunColor() * sunTransmittanceAtSample;
+            surfaceSunLuminance = sunIrradiance * diffuseTransmittance
+                * saturate(dot(surfaceNormal, PassSrg::m_directionTowardsTheSun)) * (SurfaceAlbedo / 3.14159265) * eCoef;
+            surfaceSkyLuminance = sunOnly ? float3(0.0, 0.0, 0.0) : PassSrg::GetSurfaceAmbient(surfaceSkyRadiance);
         }
 
         // Непрозрачная доля пикселя светится объёмным светом марша: свет
@@ -1866,7 +1950,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // для этой нормали в значении сцены (сравнивают с полосой 0 режима 7).
     if (PassSrg::m_debugMode == 21u || PassSrg::m_debugMode == 22u || PassSrg::m_debugMode == 23u
         || PassSrg::m_debugMode == 24u || PassSrg::m_debugMode == 25u || PassSrg::m_debugMode == 26u
-        || PassSrg::m_debugMode == 28u || PassSrg::m_debugMode == 30u)
+        || PassSrg::m_debugMode == 28u || PassSrg::m_debugMode == 30u || PassSrg::m_debugMode == 31u)
     {
         // Режим 24 - накопленный свет неба поверхности, 25 - накопленный
         // объёмный свет неба (оба до деления на вес тела и перевода).
@@ -1895,9 +1979,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             result.m_color = float4(ambientColor, 1.0);
             return result;
         }
-        // Режимы 21-23 показывают нормаль поверхности и свет для неё. Вне
-        // схемы SurfaceLight этих величин нет.
-        if (!surfaceFound || !SurfaceLight)
+        // Режимы 21-23 показывают нормаль видимой поверхности и свет для
+        // неё, 31 - множитель света неба (единица даёт 0.5 серого).
+        if (!surfaceFound)
         {
             result.m_color = 0.0;
             return result;
@@ -1905,6 +1989,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         if (PassSrg::m_debugMode == 21u)
         {
             result.m_color = float4(surfaceNormal * 0.5 + 0.5, 1.0);
+        }
+        else if (PassSrg::m_debugMode == 31u)
+        {
+            result.m_color = float4((ambientModulation * 0.5).xxx, 1.0);
         }
         else
         {
