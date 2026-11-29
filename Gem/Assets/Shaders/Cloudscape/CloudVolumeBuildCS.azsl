@@ -105,8 +105,12 @@ void BuildFlatTexel(int cascade, int2 cell, int texelX, int texelY, uint3 thread
             const float heightFraction = PassSrg::GetHeightFraction(worldPosKm);
             // Отсчёт берут полный, с эрозией: без неё малая плотность
             // покрывает края облаков на километры, и колонка толщиной в
-            // слой становится непрозрачной.
-            const float density = SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0);
+            // слой становится непрозрачной. Плотность марша: у типов с телом
+            // это оболочка, как в марше взгляда.
+            float marchDensity;
+            float bodyDensity;
+            SampleCloudDensityBoth(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0, marchDensity, bodyDensity);
+            const float density = marchDensity;
             depthKm += density * stepKm;
             if (density > 0.02)
             {
@@ -232,9 +236,15 @@ void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
                     centerWorldPosKm = worldPosKm;
                     centerHeightFraction = heightFraction;
                 }
+                // Плотность марша без детального шума: у типов с телом это
+                // оболочка, у объёмных типов эрозию объём всё равно усреднит.
+                float marchDensity;
+                float bodyDensity;
+                SampleCloudDensityBoth(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, false, 0.0,
+                    marchDensity, bodyDensity);
                 if (PassSrg::m_debugMode == 0u)
                 {
-                    densitySum += SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0);
+                    densitySum += marchDensity;
                 }
             }
         }
