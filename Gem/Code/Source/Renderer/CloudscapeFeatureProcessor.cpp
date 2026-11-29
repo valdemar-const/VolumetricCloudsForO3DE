@@ -320,6 +320,7 @@ namespace VolumetricClouds
             && AZ::IsClose(a.m_planetRadiusKm, b.m_planetRadiusKm, 1e-4f)
             && AZ::IsClose(a.m_cloudTopOffsetKm, b.m_cloudTopOffsetKm, 1e-5f)
             && AZ::IsClose(a.m_cloudEdgeSharpness, b.m_cloudEdgeSharpness, 1e-5f)
+            && AZ::IsClose(a.m_cloudEdgeDensityPower, b.m_cloudEdgeDensityPower, 1e-5f)
             && AZ::IsClose(a.m_overcastStartOktas, b.m_overcastStartOktas, 1e-5f)
             && AZ::IsClose(a.m_overcastCurve, b.m_overcastCurve, 1e-5f)
             && AZ::IsClose(a.m_overcastPatchContrast, b.m_overcastPatchContrast, 1e-5f)

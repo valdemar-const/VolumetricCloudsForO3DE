@@ -124,6 +124,7 @@ namespace VolumetricClouds
         setVector3("m_worldOriginOffsetKm", data.m_worldOriginOffsetKm);
         setFloat("m_cloudTopOffsetKm", data.m_cloudTopOffsetKm);
         setFloat("m_cloudEdgeSharpness", data.m_cloudEdgeSharpness);
+        setFloat("m_cloudEdgeDensityPower", data.m_cloudEdgeDensityPower);
         setFloat("m_overcastStartOktas", data.m_overcastStartOktas);
         setFloat("m_overcastCurve", data.m_overcastCurve);
         setFloat("m_overcastPatchContrast", data.m_overcastPatchContrast);
@@ -194,6 +195,7 @@ namespace VolumetricClouds
                 ->Field("WindDirection", &CloudscapeShaderConstantData::m_windDirection)
                 ->Field("CloudTopOffsetKm", &CloudscapeShaderConstantData::m_cloudTopOffsetKm)
                 ->Field("CloudEdgeSharpness", &CloudscapeShaderConstantData::m_cloudEdgeSharpness)
+                ->Field("CloudEdgeDensityPower", &CloudscapeShaderConstantData::m_cloudEdgeDensityPower)
                 ->Field("OvercastStartOktas", &CloudscapeShaderConstantData::m_overcastStartOktas)
                 ->Field("OvercastCurve", &CloudscapeShaderConstantData::m_overcastCurve)
                 ->Field("OvercastPatchContrast", &CloudscapeShaderConstantData::m_overcastPatchContrast)
@@ -251,6 +253,9 @@ namespace VolumetricClouds
                         ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_cloudEdgeSharpness, "Cloud Edge Sharpness", "Narrows the density ramp at cloud edges. 1 gives wide semi-transparent fringes, 4 gives crisp cumulus edges.")
                             ->Attribute(AZ::Edit::Attributes::Min, 1.0)
                             ->Attribute(AZ::Edit::Attributes::Max, 16.0)
+                        ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_cloudEdgeDensityPower, "Cloud Edge Density Power", "Density exponent at cloud edges. 1 gives a linear ramp with hundreds of metres at partial density, 0.5 gives nearly opaque cumulus edges.")
+                            ->Attribute(AZ::Edit::Attributes::Min, 0.25)
+                            ->Attribute(AZ::Edit::Attributes::Max, 1.0)
                         ->DataElement(AZ::Edit::UIHandlers::Slider, &CloudscapeShaderConstantData::m_uvwScale, "UVW Scale", "Noise texture tiles per kilometre. Larger values give smaller cloud puffs.")
                             ->Attribute(AZ::Edit::Attributes::Min, 0.05)
                             ->Attribute(AZ::Edit::Attributes::Max, 1.0)
@@ -322,6 +327,7 @@ namespace VolumetricClouds
                m_windDirection.IsClose(rhs.m_windDirection) &&
                AZ::IsClose(m_cloudTopOffsetKm, rhs.m_cloudTopOffsetKm) &&
                AZ::IsClose(m_cloudEdgeSharpness, rhs.m_cloudEdgeSharpness) &&
+            AZ::IsClose(m_cloudEdgeDensityPower, rhs.m_cloudEdgeDensityPower, 1e-5f) &&
                AZ::IsClose(m_overcastStartOktas, rhs.m_overcastStartOktas) &&
                AZ::IsClose(m_overcastCurve, rhs.m_overcastCurve) &&
                AZ::IsClose(m_overcastPatchContrast, rhs.m_overcastPatchContrast) &&

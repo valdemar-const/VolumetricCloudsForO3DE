@@ -48,6 +48,11 @@ partial ShaderResourceGroup PassSrg : SRG_PerPass
     float m_cloudTopOffsetKm;
     // Во сколько раз сужен переход плотности на краю облака.
     float m_cloudEdgeSharpness;
+    // Степень профиля плотности. Плотность возводят в эту степень: при 1
+    // край переходит в тело линейно и сотни метров остаётся в долях от
+    // полной, при 0.5 край почти сразу даёт полную плотность, и свет
+    // гаснет за десятки метров, как у кучевого облака.
+    float m_cloudEdgeDensityPower;
     // Пасмурный режим: балл начала затягивания просветов дымкой и степень
     // кривой нарастания. 1 - линейная рампа.
     float m_overcastStartOktas;
@@ -260,7 +265,14 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
     // меняется медленно: полупрозрачный край выходит шириной в сотни
     // метров. Множитель m_cloudEdgeSharpness сужает переход.
     const float densityProfile = lerp(lerp(character.m_baseDensity, 1.0, overcast), 1.0, saturate(h * 2.0));
-    return saturate(result * max(PassSrg::m_cloudEdgeSharpness, 1.0)) * densityProfile * layer.w;
+    const float linearDensity = saturate(result * max(PassSrg::m_cloudEdgeSharpness, 1.0)) * densityProfile * layer.w;
+    // Кромка почти непрозрачна: реальный край кучевого облака даёт
+    // полную плотность через десятки метров, видимость внутри - метры.
+    // Линейный переход держит плотность в долях от полной сотнями метров,
+    // и сквозь кромку видно силуэты дальних облаков. Степень поднимает
+    // малые плотности: 0.1 даёт 0.32, 0.25 даёт 0.5. Нуль на краю остаётся
+    // нулём - форма облака не меняется.
+    return pow(linearDensity, max(PassSrg::m_cloudEdgeDensityPower, 0.05));
 }
 
 // @param heightFraction A value between 0.0 and 1.0. 0.0 means that @worldPosKm is exactly touching the

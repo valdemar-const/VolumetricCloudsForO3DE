@@ -72,6 +72,14 @@ static const float ClipMotionEndPx = 2.0;
 // границы облака за кадр: 0.5 % - покой, 2 % - движение.
 static const float ClipDepthChangeStart = 0.005;
 static const float ClipDepthChangeEnd = 0.02;
+// Расстояние за границей окрестности в сигмах, на котором вес истории
+// падает до нуля.
+static const float SoftClipSigma = 2.0;
+// Соседние точки истории вокруг перенесённой позиции, пиксели.
+int2 HistoryTapOffset(int i)
+{
+    return i == 0 ? int2(-1, 0) : i == 1 ? int2(1, 0) : i == 2 ? int2(0, -1) : int2(0, 1);
+}
 
 // --- Смесь проб, OwnSampleHistory = false ---
 // Доли нового сэмпла для ближнего облака: пикселя марша и остальных
@@ -245,7 +253,7 @@ float4 SampleHistoryBilinear(uint index, float2 pixelPos, int2 dims)
 // Смесь проб. Границы истории - по пробам марша этого кадра в блоках 3x3.
 // Пиксель марша смешивает историю со своей пробой, остальные пиксели
 // блока - со смесью проб соседних блоков.
-float4 ResolveByUpsample(int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 pixelLoc,
+float4 ResolveByUpsample(uint previousIndex, int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 pixelLoc, int2 texDims,
     float4 centerColor, float centerDepth, bool isTracedPixel, bool isHistoryValid,
     float2 pixelPosPrev, float4 history, float frontDepthChange)
 {
@@ -281,7 +289,24 @@ float4 ResolveByUpsample(int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 
     const float4 maxColor = max(moment1 + clipSigma * sigma, minColor);
     if (HdrResolve)
     {
-        const float4 clippedHistory = ExpandHdr(clamp(CompressHdr(history), minColor, maxColor));
+        const float4 compressedHistory = CompressHdr(history);
+        const float4 clippedHistory = ExpandHdr(clamp(compressedHistory, minColor, maxColor));
+        // Историю берут из нескольких точек вокруг перенесённой позиции и
+        // усредняют только те, что укладываются в границы окрестности.
+        // Одна точка в движении часто попадает на другую сторону кромки:
+        // у кромки оставались одиночные пиксели не с той стороны.
+        float4 historySum = clamp(compressedHistory, minColor, maxColor);
+        float historyCount = 1.0;
+        [unroll]
+        for (int i = 0; i < 4; i++)
+        {
+            const float4 neighbor = CompressHdr(SampleHistoryBilinear(previousIndex,
+                pixelPosPrev + HistoryTapOffset(i), texDims));
+            const bool inside = all(neighbor >= minColor) && all(neighbor <= maxColor);
+            historySum += clamp(neighbor, minColor, maxColor) * (inside ? 1.0 : 0.0);
+            historyCount += inside ? 1.0 : 0.0;
+        }
+        const float4 softHistory = ExpandHdr(historySum / historyCount);
         const float2 tracePosH = (float2(pixelLoc - tracedOffset)) / float(CloudBlockSize);
         const int2 t0H = int2(floor(tracePosH));
         const float4 fresh = isTracedPixel ? centerColor : UpsampleTraceHdr(t0H, traceDims, tracePosH - float2(t0H));
@@ -289,7 +314,15 @@ float4 ResolveByUpsample(int2 blockLoc, int2 traceDims, int2 tracedOffset, int2 
         const float blend = isTracedPixel
             ? lerp(TracedPixelBlend, TracedPixelBlendFar, farW)
             : lerp(UpsampledPixelBlend, UpsampledPixelBlendFar, farW);
-        return isHistoryValid ? BlendHdr(clippedHistory, fresh, blend) : fresh;
+        if (!isHistoryValid)
+        {
+            return fresh;
+        }
+        // За границами окрестности историю заменяют свежей пробой.
+        const float4 outside = max(max(minColor - compressedHistory, compressedHistory - maxColor), 0.0);
+        const float historyWeight = 1.0 - smoothstep(0.0, 1.0, max(max(outside.x, outside.y), max(outside.z, outside.w))
+            / max(max(max(sigma.x, sigma.y), max(sigma.z, sigma.w)), 1e-4) / SoftClipSigma);
+        return lerp(fresh, BlendHdr(softHistory, fresh, blend), historyWeight);
     }
 
     // Интерполяция сэмплов этого кадра в точке пикселя: сэмпл блока
@@ -436,7 +469,7 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     const float4 result = OwnSampleHistory
         ? ResolveByOwnSample(previousIndex, texDims, traceDims, tracedOffset, pixelLoc, center.m_color,
             center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history)
-        : ResolveByUpsample(blockLoc, traceDims, tracedOffset, pixelLoc, center.m_color,
+        : ResolveByUpsample(previousIndex, blockLoc, traceDims, tracedOffset, pixelLoc, texDims, center.m_color,
             center.m_meanDepthKm, isTracedPixel, isHistoryValid, pixelPosPrev, history, frontDepthChange);
 
     PassSrg::m_cloudscapeTexture[currentIndex][pixelLoc] = result;
