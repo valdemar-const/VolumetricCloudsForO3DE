@@ -145,6 +145,10 @@ struct CloudNoiseSample
     // Шум клубов основания 0..1; 1 - клуб свисает до нижней границы слоя.
     float m_relief;
     float m_detailFBM;
+    // Мелкая октава детального шума (канал B, ячейки вдвое мельче), 0..1.
+    float m_detailFine;
+    // Затухание детального шума с мипом, 0..1.
+    float m_detailFade;
     // Сила эрозии детальным шумом; 0, если детальный шум не берут.
     float m_detailStrength;
     float m_weatherHeight;
@@ -176,7 +180,22 @@ struct CloudTypeCharacter
     // 1 - слоистый род: от 7 до 8 октов слой переходит в сплошную пелену
     // без разрывов. 0 - кучевой род, разрывы остаются при любом балле.
     float m_overcast;
+    // Множитель эрозии детальным шумом в переносе порога покрытия.
+    // 0 - прежняя эрозия через Remap результата.
+    float m_detailCarve;
 };
+
+// Среднее канала B детального шума текстуры 32^3 с частотой 6 (замер
+// noise_stats.py): 0.725. Канал прибавляют к сумме FBM с центрированием,
+// чтобы мелкая октава не сдвигала средний порог.
+static const float DetailFineMean = 0.725;
+// Доля мелкой октавы (ячейки 50 м) в форме эрозии: ячейка не может
+// углубиться больше трети своей длины, иначе поверхность выворачивается.
+static const float DetailFineShare = 0.35;
+// Ширина полосы плотности у порога, в единицах шума формы. Плотность
+// растёт от нуля до единицы на этой полосе; дальше её сужает ползунок
+// Cloud Edge Sharpness.
+static const float DetailBand = 0.1;
 
 // Порог покрытия, при котором облака закрывают долю неба @fraction.
 float CoverageForFraction(float fraction, CloudTypeCharacter character)
@@ -247,18 +266,47 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
     }
     const float coverage = CoverageForFraction(fraction, character);
     const float shapeNoise = lerp(noise.m_shape, 1.0, character.m_noiseFlatten);
-    float result = saturate(Remap(shapeNoise * shapeAltering, 1.0 - coverage, 1.0, 0.0, 1.0));
-
     // Высоту внутри облака считают от основания слоя, а не от клуба:
     // иначе профиль плотности рвётся на верхней границе рельефа.
     const float h = saturate((heightFraction - base) / max(topLocal - base, 1e-3));
-    if (noise.m_detailStrength > 0.0)
+    // У основания деталь сильнее: низ облака рыхлый, с клочьями.
+    const float baseFluff = 1.0 + 1.5 * shape.z * (1.0 - saturate(h * 4.0));
+    float result;
+    if (character.m_detailCarve > 0.0)
     {
-        // У основания эрозия сильнее: низ облака рыхлый, с клочьями.
-        // Ближе к вершине деталь даёт клубы (Haggstrom 2018).
-        const float baseFluff = 1.0 + 1.5 * shape.z * (1.0 - saturate(h * 4.0));
-        const float erosion = (1.0 - 0.7 * overcast) * noise.m_detailStrength * exp(-coverage * 0.75) * baseFluff * lerp(noise.m_detailFBM, 1.0 - noise.m_detailFBM, h);
-        result = saturate(Remap(result, erosion, 1.0, 0.0, 1.0));
+        // Порог покрытия сдвигают эрозией детальным шумом: порог равен
+        // (1 - покрытие) + покрытие x эрозия, поэтому клубы не выходят за
+        // оболочку покрытия и не прорастают в пустое небо. Прежняя формула
+        // Remap(result, e, 1, 0, 1) давала ту же изоповерхность, но с
+        // линейным переходом по высоте держала инвертированный узор (стенки
+        // по границам ячеек) на всей нижней половине облака. m_detailCarve
+        // масштабирует эрозию: 1.9 у кучевых даёт клубы 40-110 м и прежнюю
+        // долю неба на высоте полёта (замер на карте плотности, режим
+        // отладки 17: 17.9% против 17.7% у прежнего узора). Полоса плотности
+        // задана отдельно, поэтому кромка резкая при любой глубине ложбин.
+        // Клубы растут на всей высоте, кроме нижних 5%, где эрозия выедает
+        // центры ячеек (рыхлые клочья основания, Schneider 2015).
+        const float billow = saturate(h * 20.0);
+        const float erosionScale = (1.0 - 0.7 * overcast) * 0.35 * exp(-coverage * 0.75) * baseFluff * noise.m_detailFade;
+        const float erosionDetail = noise.m_detailFBM + DetailFineShare * (noise.m_detailFine - DetailFineMean);
+        const float billowErosion = character.m_detailCarve * (1.0 - erosionDetail);
+        const float baseErosion = character.m_detailCarve * erosionDetail;
+        // Эрозию обрезают нулём снизу: клубы растут только до оболочки
+        // порога покрытия и не прорастают в пустое небо.
+        const float erosion = erosionScale * max(lerp(baseErosion, billowErosion, billow), 0.0);
+        const float threshold = 1.0 - coverage + coverage * erosion;
+        result = saturate(Remap(shapeNoise * shapeAltering, threshold, threshold + DetailBand, 0.0, 1.0));
+    }
+    else
+    {
+        result = saturate(Remap(shapeNoise * shapeAltering, 1.0 - coverage, 1.0, 0.0, 1.0));
+        if (noise.m_detailStrength > 0.0)
+        {
+            // Ближе к вершине деталь даёт клубы (Haggstrom 2018).
+            const float erosion = (1.0 - 0.7 * overcast) * noise.m_detailStrength * exp(-coverage * 0.75) * baseFluff
+                * lerp(noise.m_detailFBM, 1.0 - noise.m_detailFBM, h);
+            result = saturate(Remap(result, erosion, 1.0, 0.0, 1.0));
+        }
     }
 
     // Плотность после Remap растёт от края линейно по значению шума, а шум
@@ -407,6 +455,8 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     }
 
     noise.m_detailFBM = 0.0;
+    noise.m_detailFine = 0.0;
+    noise.m_detailFade = 0.0;
     noise.m_detailStrength = 0.0;
     if (sampleHighFreqNoise)
     {
@@ -422,14 +472,18 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
         // вдали шум даёт зерно. Вблизи камеры мип 0 сохраняет деталь.
         const float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel) + detailMipBoost;
         const float3 highFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, detailUvw, detailMipLevel).gba;
+        // Мелкая октава - канал B (ячейки 50 м). Сумма FBM с весом канала G
+        // (ячейки 100 м) осталась прежней.
         noise.m_detailFBM = highFreqNoise.r * 0.625
                      + highFreqNoise.g * 0.25
                      + highFreqNoise.b * 0.125;
+        noise.m_detailFine = highFreqNoise.g;
         // Per Haggstrom: The entire influence of the detail noise is reduced to be maximum 0.35,
         // with exp(−gc×0.75) the influence is reduced with the coverage (see EvaluateCloudType).
         // Деталь мельче пикселя на дальних облаках только шумит, поэтому
         // её влияние убывает до нуля к половине максимального мипа.
         const float detailFade = saturate(1.0 - mipLevel / max(0.5 * float(PassSrg::m_maxMipLevels - 1), 1.0));
+        noise.m_detailFade = detailFade;
         noise.m_detailStrength = detailFade * 0.35;
     }
 
@@ -444,6 +498,10 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     // раскидывал элементы парами и давал шахматный узор. Мип поднимают
     // на log2 частоты, иначе мелкие элементы шумят вдали.
     CloudNoiseSample acNoise = noise;
+    // Ac идёт прежним путём эрозии: у него своя частота и своя вымеренная
+    // форма элементов.
+    acNoise.m_detailFade = 0.0;
+    acNoise.m_detailFine = 0.0;
     // Отсчёты Ac берут только в полосе Ac: вне полосы плотность Ac равна
     // нулю, а на каждый отсчёт уходило два-четыре сэмпла текстуры.
     const float4 altocumulusLayerBand = PassSrg::m_altocumulusLayer;
@@ -507,6 +565,7 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     stratus.m_coverageKnotsLo = float4(0.05, 0.131, 0.145, 0.154);
     stratus.m_coverageKnotsHi = float3(0.164, 0.173, 0.25);
     stratus.m_overcast = 1.0;
+    stratus.m_detailCarve = 1.2;
 
     CloudTypeCharacter stratocumulus;
     stratocumulus.m_noiseFlatten = 0.25;
@@ -518,6 +577,7 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     stratocumulus.m_coverageKnotsLo = float4(0.05, 0.23, 0.258, 0.292);
     stratocumulus.m_coverageKnotsHi = float3(0.317, 0.339, 0.45);
     stratocumulus.m_overcast = 1.0;
+    stratocumulus.m_detailCarve = 1.9;
 
     CloudTypeCharacter cumulus;
     cumulus.m_noiseFlatten = 0.0;
@@ -529,6 +589,7 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     cumulus.m_coverageKnotsLo = float4(0.27, 0.318, 0.3567, 0.3846);
     cumulus.m_coverageKnotsHi = float3(0.4132, 0.4388, 0.51);
     cumulus.m_overcast = 0.0;
+    cumulus.m_detailCarve = 1.9;
 
     // Высокослоистые кучевые: элементы одного размера, рядами, с ровной
     // подошвой. Узлы порога выше слоисто-кучевых: у искажённого мелкого
@@ -545,6 +606,7 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
     altocumulus.m_coverageKnotsLo = float4(0.31, 0.36, 0.40, 0.43);
     altocumulus.m_coverageKnotsHi = float3(0.45, 0.48, 0.55);
     altocumulus.m_overcast = 1.0;
+    altocumulus.m_detailCarve = 0.0;
 
     // Слои складывают по максимуму: в месте перекрытия слоев плотность
     // не удваивается.

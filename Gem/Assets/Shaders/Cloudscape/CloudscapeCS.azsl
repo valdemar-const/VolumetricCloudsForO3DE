@@ -1109,6 +1109,8 @@ static const float NearStepFraction = 0.1;
 static const float NearStepMinKm = 0.002;
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
 static const float DetailMipBoost = 1.5;
+// Ширина карты плотности (режим отладки 17) и разреза (режим 18), км.
+static const float MapExtentKm = 2.0;
 // Зона солнца: доля каймы в фазе. От SunZoneShareLow до SunZoneShareHigh
 // сдвиг отсчётов и субпиксельный сдвиг луча плавно меняют режим.
 static const float SunZoneShareLow = 0.1;
@@ -1143,6 +1145,51 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     {
         result.m_frontDepthKm = 0.0;
         result.m_meanDepthKm = 0.0;
+    }
+    // Отладка r_cloudscapeVolumeMarchDebug 17 - карта плотности на высоте
+    // камеры: ширина кадра 1 км, камера в центре, ось X уровня идёт вправо,
+    // ось Y - вверх. Отладка 18 - вертикальный разрез вдоль горизонтальной
+    // проекции взгляда: по горизонтали 1 км, по вертикали - слой облаков
+    // от основания до вершины. Обе карты считают полную процедурную
+    // плотность без марша и света.
+    if (PassSrg::m_debugMode == 17u || PassSrg::m_debugMode == 18u)
+    {
+        uint2 mapDims;
+        PassSrg::m_cloudscapeOut[0].GetDimensions(mapDims.x, mapDims.y);
+        const float2 mapKm = ((pixLoc + 0.5 - 0.5 * float2(mapDims)) / float(mapDims.x)) * MapExtentKm;
+        const float2 mapForwardKm = normalize(float2(
+            WorldPositionFromDepthBuffer(float2(0.5, 0.5), 0.0).xyz.xy - ViewSrg::m_worldPosition.xy) + float2(0.00001, 0.0));
+        const float2 mapCameraKm = (ViewSrg::m_worldPosition * 0.001 - PassSrg::m_worldOriginOffsetKm).xy;
+        float3 mapPosKm;
+        if (PassSrg::m_debugMode == 17u)
+        {
+            const float3 mapCameraPlanetKm = (ViewSrg::m_worldPosition * 0.001) - PassSrg::m_worldOriginOffsetKm;
+            mapPosKm = mapCameraPlanetKm + float3(mapKm.x, -mapKm.y, PassSrg::m_planetRadiusKm);
+        }
+        else
+        {
+            // Верх кадра - вершина слоя, низ - основание.
+            const float mapVert = -mapKm.y * float(mapDims.x) / float(mapDims.y) / MapExtentKm;
+            const float mapHeightKm = PassSrg::m_cloudSlabDistanceAboveSeaLevelKm
+                + (0.5 + mapVert) * PassSrg::m_cloudSlabThicknessKm;
+            mapPosKm = float3(mapCameraKm + mapForwardKm * mapKm.x, PassSrg::m_planetRadiusKm + mapHeightKm);
+        }
+        const float mapHeightFraction = PassSrg::GetHeightFraction(mapPosKm);
+        const float mapDensity = SampleCloudDensity(mapPosKm, PassSrg::m_uvwScale, 0.0, mapHeightFraction, true, 0.0);
+        float3 mapColor = mapDensity.xxx;
+        if (PassSrg::m_debugMode == 17u)
+        {
+            // Ось взгляда: красная линия от центра карты вперёд, 40% ширины.
+            const float2 rel = mapKm;
+            const float along = dot(rel, mapForwardKm);
+            const float side = abs(rel.x * mapForwardKm.y - rel.y * mapForwardKm.x);
+            if (along > 0.0 && along < 0.4 * MapExtentKm && side < 0.004)
+            {
+                mapColor = float3(1.0, 0.0, 0.0);
+            }
+        }
+        result.m_color = float4(mapColor, 1.0);
+        return result;
     }
     if (!GetCloudSlabIntersections(pixUV, interInfo, isCloudPixelBlocked))
     {
@@ -1569,6 +1616,30 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     if (PassSrg::m_debugMode == 14u)
     {
         result.m_color = float4(marchTransmittance * flatColor * 0.125, 1.0);
+        return result;
+    }
+    // Отладка r_cloudscapeVolumeMarchDebug 15 - максимум плотности вдоль
+    // луча в линейной шкале: ширина кромки в пикселях читается прямо.
+    // Отладка 16 - расстояние до передней поверхности облака, км. Тон
+    // кодирует километры по модулю 8, яркость - число полос по 8 км.
+    if (PassSrg::m_debugMode == 15u)
+    {
+        result.m_color = float4(debugMaxDensity.xxx, debugMaxDensity > 0.0 ? 1.0 : 0.0);
+        return result;
+    }
+    if (PassSrg::m_debugMode == 16u)
+    {
+        if (frontDepthKm < 0.0)
+        {
+            result.m_color = 0.0;
+            return result;
+        }
+        static const float3 DepthPalette[8] = {
+            float3(1.0, 0.0, 0.0), float3(1.0, 0.5, 0.0), float3(1.0, 1.0, 0.0), float3(0.0, 1.0, 0.0),
+            float3(0.0, 1.0, 1.0), float3(0.0, 0.3, 1.0), float3(0.4, 0.0, 1.0), float3(1.0, 0.0, 1.0) };
+        const float wholeKm = min(floor(frontDepthKm), 63.0);
+        const float3 coded = DepthPalette[int(wholeKm) % 8] * (1.0 - 0.12 * floor(wholeKm / 8.0));
+        result.m_color = float4(coded, 1.0);
         return result;
     }
 
