@@ -17,6 +17,20 @@
 // Плотность с эрозией, с которой проба принадлежит видимому клубу: здесь
 // считают нормаль поверхности и свет неба для неё.
 static const float SurfaceDensity = 0.3;
+// Мип детального шума в отсчётах марша к солнцу: log2(3) — компенсация
+// частоты детали (она втрое выше формы). Тени идут клубами масштаба
+// детали, а не её зерном: на дистанции в километры зерно мельче пикселя
+// и читается как грязь на солнечной стороне. Затухание детали при этом
+// не трогают: detailFade считают по мипу взгляда.
+static const float LightMarchDetailMip = 1.6;
+// Масштаб экстинкции только для марша к солнцу. 1.0 — среда света та же,
+// что среда взгляда. Переключатель анализа: облака Hello оптически тонки
+// (эффективная экстинкция 3.5-9.6 на км, τ тела 3-9; у реального кучевого
+// 20-100), и закатный прямой свет второй-третьей октавами доходит до
+// теневых сторон. Тени получают долями солнца тёплый тон, а с синим светом
+// неба дают серо-бурые пятна. Значение 4.0 убирает тон, но среда света
+// становится плотнее среды взгляда — это не решение, а мера эффекта.
+static const float LightOpticalScale = 1.0;
 static const float3 LumaWeights = float3(0.2126, 0.7152, 0.0722);
 // Переключатель света тела. false - тело задаёт только непрозрачность
 // и тени: непрозрачная доля пикселя светится объёмным светом марша.
@@ -820,12 +834,12 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
                 float lightBodyDensity;
                 float lightFloorDensity;
                 const float lightErodedDensity = SampleCloudDensityBoth(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction,
-                    fullLightSample, 0.0, lightMarchDensity, lightBodyDensity, lightFloorDensity);
+                    fullLightSample, LightMarchDetailMip, lightMarchDensity, lightBodyDensity, lightFloorDensity);
                 sampledCloudDensity = max(lightErodedDensity, lightFloorDensity);
             }
             if(sampledCloudDensity > 0)
             {
-                opticalDepth += sampledCloudDensity * lightStepDistance * eCoef;
+                opticalDepth += sampledCloudDensity * lightStepDistance * eCoef * LightOpticalScale;
             }
         }
 
@@ -853,7 +867,7 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
             }
             const float farLightDistanceKm = distance(farPosKm, cameraPositionKm);
             const float farDensity = SampleVolumeDensity(farPosKm, farLightDistanceKm);
-            opticalDepth += farDensity * farDistanceKm * 0.5 * eCoef;
+            opticalDepth += farDensity * farDistanceKm * 0.5 * eCoef * LightOpticalScale;
             farDistanceKm *= 2.0;
         }
     }
