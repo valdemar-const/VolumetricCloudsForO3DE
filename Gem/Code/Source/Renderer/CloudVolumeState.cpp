@@ -48,14 +48,25 @@ namespace VolumetricClouds
         }
     }
 
+    void CloudVolumeState::DeactivatePending(Cascade& cascade)
+    {
+        for (PendingStrip& strip : cascade.m_fromX)
+        {
+            strip.m_active = false;
+        }
+        for (PendingStrip& strip : cascade.m_fromY)
+        {
+            strip.m_active = false;
+        }
+    }
+
     void CloudVolumeState::RequestFullRebuild()
     {
         m_configured = true;
         for (Cascade& cascade : m_cascades)
         {
             cascade.m_rebuildRow = 0;
-            cascade.m_fromX.m_active = false;
-            cascade.m_fromY.m_active = false;
+            DeactivatePending(cascade);
         }
     }
 
@@ -77,48 +88,109 @@ namespace VolumetricClouds
         m_windVectorKmPerSec = windVectorKmPerSec;
     }
 
-    uint32_t CloudVolumeState::TakePendingStrip(PendingStrip& strip, int32_t windowMin, AZ::Vector4& outRect,
-        bool alongX, uint32_t maxBlockRows)
+    void CloudVolumeState::EnqueuePending(AZStd::array<PendingStrip, PendingStripsPerAxis>& strips, int32_t lo, int32_t hi,
+        int32_t windowMinLong, int32_t windowMaxLong)
+    {
+        for (PendingStrip& strip : strips)
+        {
+            if (!strip.m_active)
+            {
+                strip.m_active = true;
+                strip.m_min = lo;
+                strip.m_max = hi;
+                // Пересчитанного отрезка нет.
+                strip.m_doneLo = windowMaxLong;
+                strip.m_doneHi = windowMinLong;
+                return;
+            }
+        }
+        // Очередь заполнена: полосу сливают с последней. Пересчитанный
+        // отрезок сбрасывают: вошедшие клетки этой полосы лежат и в уже
+        // пройденных рядах.
+        PendingStrip& last = strips[PendingStripsPerAxis - 1];
+        last.m_min = AZStd::min(last.m_min, lo);
+        last.m_max = AZStd::max(last.m_max, hi);
+        last.m_doneLo = windowMaxLong;
+        last.m_doneHi = windowMinLong;
+    }
+
+    void CloudVolumeState::TakePendingStrips(AZStd::array<PendingStrip, PendingStripsPerAxis>& strips, int32_t windowMinLong,
+        int32_t windowMinShort, uint32_t maxRows, bool alongX, AZ::Vector4& outRect)
     {
         outRect = AZ::Vector4::CreateZero();
-        if (!strip.m_active)
-        {
-            return 0;
-        }
-        // Клетки, ушедшие за окно, больше не нужны.
-        const int32_t lo = AZStd::max(strip.m_min, windowMin);
-        const int32_t hi = AZStd::min(strip.m_max, windowMin + static_cast<int32_t>(GridSize));
-        const int32_t blockRows = static_cast<int32_t>(CoarseGridSize);
-        const uint32_t progress = AZStd::min(strip.m_progress, static_cast<uint32_t>(blockRows));
-        if (lo >= hi || progress >= static_cast<uint32_t>(blockRows))
-        {
-            strip.m_active = false;
-            strip.m_progress = 0;
-            return 0;
-        }
-
-        int32_t firstBlock = 0;
-        int32_t lastBlock = 0;
-        BlockSpan(lo, hi, windowMin, firstBlock, lastBlock);
         const int32_t blockCells = static_cast<int32_t>(BlockCells);
-        const uint32_t rows = AZStd::min(maxBlockRows, static_cast<uint32_t>(blockRows) - progress);
+        const int32_t windowMaxLong = windowMinLong + static_cast<int32_t>(GridSize);
+        const int32_t windowMaxShort = windowMinShort + static_cast<int32_t>(GridSize);
 
-        // Полосу идут от дальнего края окна: клетки у края почти не
-        // влияют на кадр, их пересчитывают последними.
-        const uint32_t startRow = blockRows - progress - rows;
-        outRect = alongX
-            ? AZ::Vector4(static_cast<float>(firstBlock * blockCells), static_cast<float>(startRow * blockCells),
-                static_cast<float>((lastBlock - firstBlock) * blockCells), static_cast<float>(rows * blockCells))
-            : AZ::Vector4(static_cast<float>(startRow * blockCells), static_cast<float>(firstBlock * blockCells),
-                static_cast<float>(rows * blockCells), static_cast<float>((lastBlock - firstBlock) * blockCells));
-
-        strip.m_progress += rows;
-        if (strip.m_progress >= static_cast<uint32_t>(blockRows))
+        // За кадр берут одну полосу оси: прямоугольник обновления совпадает
+        // с полосой. Объединение нескольких полос накрыло бы и клетки между
+        // ними, и проход собрал бы их заново.
+        for (PendingStrip& strip : strips)
         {
-            strip.m_active = false;
-            strip.m_progress = 0;
+            if (!strip.m_active)
+            {
+                continue;
+            }
+            // Клетки, ушедшие за окно, больше не нужны.
+            const int32_t lo = AZStd::max(strip.m_min, windowMinShort);
+            const int32_t hi = AZStd::min(strip.m_max, windowMaxShort);
+            if (lo >= hi)
+            {
+                strip.m_active = false;
+                continue;
+            }
+            int32_t firstBlock = 0;
+            int32_t lastBlock = 0;
+            BlockSpan(lo, hi, windowMinShort, firstBlock, lastBlock);
+
+            // Верхний промежуток: от дальнего края окна вниз до
+            // пересчитанного отрезка. Нижний - от низа окна вверх до него:
+            // окно уходит в обе стороны, и клетки входят с любой стороны.
+            const int32_t topGap = AZStd::max(windowMaxLong - strip.m_doneHi, 0) / blockCells;
+            const int32_t bottomGap = AZStd::max(strip.m_doneLo - windowMinLong, 0) / blockCells;
+            int32_t minLong = windowMaxLong;
+            int32_t maxLong = windowMinLong;
+            uint32_t rowsLeft = maxRows;
+
+            // Берёт ряды промежутка в пределах остатка ряда на кадр.
+            // Возвращает true, когда промежуток закрыт полностью.
+            const auto takeGap = [&](int32_t gapRows, int32_t startCell, bool downward, int32_t& doneEdge)
+            {
+                const uint32_t rows = AZStd::min(static_cast<uint32_t>(gapRows), rowsLeft);
+                if (rows == 0)
+                {
+                    return gapRows == 0;
+                }
+                rowsLeft -= rows;
+                const int32_t cellCount = static_cast<int32_t>(rows) * blockCells;
+                const int32_t rowStart = downward ? startCell - cellCount : startCell;
+                minLong = AZStd::min(minLong, rowStart);
+                maxLong = AZStd::max(maxLong, rowStart + cellCount);
+                doneEdge = downward ? rowStart : rowStart + cellCount;
+                return rows >= static_cast<uint32_t>(gapRows);
+            };
+
+            // Сначала дальний край: клетки, которые камера покидает,
+            // влияют на кадр меньше всего, и их пересчитывают последними.
+            const bool topDone = takeGap(topGap, windowMaxLong, true, strip.m_doneHi);
+            const bool bottomDone = topDone && takeGap(bottomGap, windowMinLong, false, strip.m_doneLo);
+            if (topDone && bottomDone)
+            {
+                strip.m_active = false;
+            }
+
+            if (minLong < maxLong)
+            {
+                const float s0 = static_cast<float>(firstBlock * blockCells);
+                const float s1 = static_cast<float>(lastBlock * blockCells);
+                const float l0 = static_cast<float>(minLong - windowMinLong);
+                const float l1 = static_cast<float>(maxLong - windowMinLong);
+                outRect = alongX
+                    ? AZ::Vector4(l0, s0, l1 - l0, s1 - s0)
+                    : AZ::Vector4(s0, l0, s1 - s0, l1 - l0);
+            }
+            break;
         }
-        return rows * static_cast<uint32_t>(lastBlock - firstBlock);
     }
 
     void CloudVolumeState::Update(const AZ::Vector3& cameraPositionKm, float deltaTimeSec, uint32_t maxVoxelsPerFrame,
@@ -126,34 +198,17 @@ namespace VolumetricClouds
     {
         m_windOffsetKm += m_windVectorKmPerSec * deltaTimeSec;
         outFrame.m_windOffsetKm = m_windOffsetKm;
+        ++m_frameCount;
 
-        uint32_t voxelsLeft = maxVoxelsPerFrame;
         uint32_t sliceOffset = 0;
+        // Бюджет делят поровну между каскадами с работой. Общий счётчик
+        // отдавал весь бюджет первому каскаду, а остальные ждали кадра;
+        // минимум в ряд блоков тогда превышал бюджет кратно.
+        const uint32_t cascadeBudget = AZStd::max(maxVoxelsPerFrame / CascadeCount, 1u);
         int32_t minX = static_cast<int32_t>(GridSize);
         int32_t minY = static_cast<int32_t>(GridSize);
         int32_t maxX = -1;
         int32_t maxY = -1;
-
-        // Вошедшую полосу считают рядами блоков: граница блока при 200 м/с
-        // пересекается раз в 2-6 секунд, и вся полоса за один кадр стоила
-        // бы до 6 мс.
-        constexpr uint32_t MaxPendingBlockRowsPerFrame = 3;
-
-        // Вошедшие клетки копят одной полосой. Пока полосу не пересчитали,
-        // новые клетки расширяют её по короткой оси, и проход по длинной
-        // оси начинается заново.
-        const auto addPending = [](PendingStrip& strip, int32_t lo, int32_t hi)
-        {
-            if (strip.m_active)
-            {
-                lo = AZStd::min(strip.m_min, lo);
-                hi = AZStd::max(strip.m_max, hi);
-            }
-            strip.m_active = true;
-            strip.m_min = lo;
-            strip.m_max = hi;
-            strip.m_progress = 0;
-        };
 
         for (uint32_t index = 0; index < CascadeCount; index++)
         {
@@ -185,22 +240,20 @@ namespace VolumetricClouds
             if (cascade.m_rebuildRow < gridSize)
             {
                 // Полная перестройка полосами сверху вниз. Полоса кратна
-                // блоку. Бюджет делят каскады по порядку: первый каскад
-                // самый дорогой. Каскад, которому бюджета кадра не
-                // хватило, ждёт следующего кадра.
+                // блоку. Бюджет кадра - доля каждого каскада; каскад берёт
+                // минимум один ряд блоков, иначе дорогой первый каскад
+                // стоит на месте.
                 const uint32_t voxelsPerRow = GridSize * slices * CellCost[index];
-                const uint32_t budgetRows = (voxelsLeft / voxelsPerRow / BlockCells) * BlockCells;
-                const uint32_t rows = voxelsLeft == 0 ? 0u : AZStd::max(BlockCells, AZStd::min(
-                    static_cast<uint32_t>(gridSize - cascade.m_rebuildRow), budgetRows));
+                const uint32_t budgetRows = cascadeBudget / voxelsPerRow;
+                const uint32_t rows = AZStd::max(AZStd::min(
+                    static_cast<uint32_t>(gridSize - cascade.m_rebuildRow), budgetRows), BlockCells);
                 if (rows > 0)
                 {
                     rectA = AZ::Vector4(0.0f, static_cast<float>(cascade.m_rebuildRow),
                         static_cast<float>(GridSize), static_cast<float>(rows));
                 }
                 cascade.m_rebuildRow += static_cast<int32_t>(rows);
-                voxelsLeft = rows >= budgetRows ? 0u : voxelsLeft - rows * voxelsPerRow;
-                cascade.m_fromX.m_active = false;
-                cascade.m_fromY.m_active = false;
+                DeactivatePending(cascade);
             }
             else
             {
@@ -210,15 +263,19 @@ namespace VolumetricClouds
                 {
                     // Полоса вошла по X и тянется по Y: берут все ряды Y.
                     const int32_t lo = shiftX > 0 ? windowMinX + gridSize - shiftX : windowMinX;
-                    addPending(cascade.m_fromX, lo, lo + AZStd::abs(shiftX));
+                    EnqueuePending(cascade.m_fromX, lo, lo + AZStd::abs(shiftX), windowMinY, windowMinY + gridSize);
                 }
                 if (shiftY != 0)
                 {
                     const int32_t lo = shiftY > 0 ? windowMinY + gridSize - shiftY : windowMinY;
-                    addPending(cascade.m_fromY, lo, lo + AZStd::abs(shiftY));
+                    EnqueuePending(cascade.m_fromY, lo, lo + AZStd::abs(shiftY), windowMinX, windowMinX + gridSize);
                 }
-                TakePendingStrip(cascade.m_fromX, windowMinX, rectA, true, MaxPendingBlockRowsPerFrame);
-                TakePendingStrip(cascade.m_fromY, windowMinY, rectB, false, MaxPendingBlockRowsPerFrame);
+                // Дорогой каскад берёт ряд раз в несколько кадров: цена
+                // ряда не зависит от бюджета вокселей.
+                const uint32_t rowFrames = PendingRowFrames[index];
+                const uint32_t maxRows = (m_frameCount % rowFrames) == 0 ? PendingRowsPerFrame[index] : 0u;
+                TakePendingStrips(cascade.m_fromX, windowMinY, windowMinX, maxRows, true, rectA);
+                TakePendingStrips(cascade.m_fromY, windowMinX, windowMinY, maxRows, false, rectB);
             }
 
             CloudVolumeCascadeFrame& frame = outFrame.m_cascades[index];

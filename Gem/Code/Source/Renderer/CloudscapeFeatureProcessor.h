@@ -96,6 +96,10 @@ namespace VolumetricClouds
         //! Пишет в журнал время GPU проходов, если включена r_cloudscapeGpuTiming.
         void LogGpuTiming();
 
+        //! Считает время кадра между вызовами Simulate. С r_cloudscapeVolumeDebug
+        //! пишет максимум и число кадров длиннее 17.5, 25 и 50 мс раз в 120 кадров.
+        void TrackFrameTime();
+
         //////////////////////////////////////////////////////////////////
         //! AZ::RPI::FeatureProcessor overrides START...
         void Activate() override;
@@ -168,6 +172,16 @@ namespace VolumetricClouds
         // Максимумы времени GPU между печатями замера, мс.
         double m_maxVolumeMs = 0.0;
         double m_maxMarchMs = 0.0;
+
+        // Время кадра между вызовами Simulate: максимум и число кадров
+        // длиннее 17.5, 25 и 50 мс. Счётчики сбрасывают при печати замера.
+        AZStd::chrono::steady_clock::time_point m_lastFrameTime = AZStd::chrono::steady_clock::now();
+        float m_maxFrameMs = 0.0f;
+        uint32_t m_framesOver17Ms = 0;
+        uint32_t m_framesOver25Ms = 0;
+        uint32_t m_framesOver50Ms = 0;
+        // Стенд полёта применил стартовое положение камеры.
+        bool m_flyTestStarted = false;
 
         ////////////////////////////////////////////////////
 

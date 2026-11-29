@@ -112,16 +112,38 @@ namespace VolumetricClouds
         }
 
     private:
-        // Вошедшая полоса окна: вошедшие клетки по короткой оси (диапазон
-        // в абсолютных клетках [m_min, m_max)) и число рядов блоков по
-        // длинной оси, которые уже пересчитали.
+        // Вошедшая полоса окна. Диапазон вошедших клеток по короткой оси -
+        // в абсолютных клетках [m_min, m_max). По длинной оси полоса
+        // занимает всё окно; m_doneLo и m_doneHi - границы уже
+        // пересчитанного отрезка в абсолютных клетках. Пустой отрезок:
+        // m_doneLo > m_doneHi.
         struct PendingStrip
         {
             bool m_active = false;
             int32_t m_min = 0;
             int32_t m_max = 0;
-            uint32_t m_progress = 0;
+            int32_t m_doneLo = 0;
+            int32_t m_doneHi = 0;
         };
+
+        // Полос в очереди по каждой оси. При скоростном полёте полосы
+        // входят чаще, чем их пересчитывают, и каждая новая полоса
+        // получала отдельный отрезок очереди.
+        static constexpr uint32_t PendingStripsPerAxis = 8;
+
+        // Рядов блоков полосы за кадр по каскадам. Цена ряда растёт с
+        // ценой отсчёта: объёмные каскады читают предфильтрованный воксель,
+        // а тексель плоской карты считает 128 (ближняя) или 512 (средняя
+        // и дальняя) полных отсчётов плотности с эрозией. Ряд каскада 0
+        // стоит около 0.5 мс GPU, каскада 4 - 2 мс, каскада 5 - 4 мс,
+        // каскада 6 - 16 мс.
+        static constexpr AZStd::array<uint32_t, CascadeCount> PendingRowsPerFrame{ 3, 3, 3, 3, 1, 1, 1 };
+        // Кадров между рядами дорогих каскадов: ряд дешёвых каскадов берут
+        // каждый кадр. Полоса из 64 рядов каскада 4 готовится за 128
+        // кадров (2.1 с) - быстрее, чем камера истратителя пересекает
+        // его блок в 5 км; каскада 5 - за 512 кадров (8.5 с) при блоке
+        // 20 км; каскада 6 - за 2048 кадров (34 с) при блоке 80 км.
+        static constexpr AZStd::array<uint32_t, CascadeCount> PendingRowFrames{ 1, 1, 1, 1, 2, 8, 32 };
 
         struct Cascade
         {
@@ -129,15 +151,29 @@ namespace VolumetricClouds
             int32_t m_windowMinY = 0;
             // Первая строка окна, которую ещё не перестроили.
             int32_t m_rebuildRow = 0;
-            // m_fromX - полоса, вошедшая по оси X (тянется по Y).
-            PendingStrip m_fromX;
-            PendingStrip m_fromY;
+            // m_fromX - полосы, вошедшие по оси X (тянутся по Y).
+            AZStd::array<PendingStrip, PendingStripsPerAxis> m_fromX;
+            AZStd::array<PendingStrip, PendingStripsPerAxis> m_fromY;
         };
 
-        // Записывает в прямоугольник следующую порцию полосы: ряды блоков
-        // по длинной оси от m_progress. Возвращает число блоков полосы.
-        uint32_t TakePendingStrip(PendingStrip& strip, int32_t windowMin, AZ::Vector4& outRect,
-            bool alongX, uint32_t maxBlockRows);
+        // Очищает очередь полос каскада.
+        static void DeactivatePending(Cascade& cascade);
+
+        // Добавляет полосу в очередь. windowMinLong и windowMaxLong -
+        // границы окна по длинной оси полосы на момент добавления. Когда
+        // очередь заполнена, полосу сливают с последней: диапазон по
+        // короткой оси расширяют, а пересчитанный отрезок сбрасывают.
+        void EnqueuePending(AZStd::array<PendingStrip, PendingStripsPerAxis>& strips, int32_t lo, int32_t hi,
+            int32_t windowMinLong, int32_t windowMaxLong);
+
+        // Пересчитывает полосы очереди в пределах ряда кадров и числа
+        // рядов. Ряды идут от дальнего края окна к пересчитанному отрезку.
+        // outRect - объединение обновлённых рядов.
+        void TakePendingStrips(AZStd::array<PendingStrip, PendingStripsPerAxis>& strips, int32_t windowMinLong,
+            int32_t windowMinShort, uint32_t maxRows, bool alongX, AZ::Vector4& outRect);
+
+        // Счётчик кадров для интервала между рядами дорогих каскадов.
+        uint32_t m_frameCount = 0;
 
         AZStd::array<Cascade, CascadeCount> m_cascades;
         AZ::Vector3 m_windOffsetKm = AZ::Vector3::CreateZero();

@@ -175,7 +175,11 @@ float4 ExpandHdr(float4 c)
     return float4(c.rgb / max(1.0 - TraceLuma(c.rgb), 0.001), c.a);
 }
 
-// Билинейная смесь четырёх проб марша с весом HdrWeight.
+// Билинейная смесь четырёх проб марша. Вес HdrWeight применяют только при
+// большом отношении яркости проб (блик у солнца): вес выбирает одну пробу
+// и превращает переход в жёсткую кромку. На обычной кромке, где яркость
+// соседних проб отличается в 2-4 раза, остаётся билинейное сглаживание -
+// в движении история у кромки отброшена, и сглаживать пробу больше нечему.
 float4 UpsampleTraceHdr(int2 t0, int2 traceDims, float2 tf)
 {
     float4 c[4];
@@ -185,16 +189,25 @@ float4 UpsampleTraceHdr(int2 t0, int2 traceDims, float2 tf)
     c[3] = LoadTraceColor(t0 + int2(1, 1), traceDims);
     const float4 bilinear = float4((1.0 - tf.x) * (1.0 - tf.y), tf.x * (1.0 - tf.y),
         (1.0 - tf.x) * tf.y, tf.x * tf.y);
-    float4 color = 0.0;
+    float lumaMin = 1e9;
+    float lumaMax = 0.0;
+    float4 linearColor = 0.0;
+    float4 weightedColor = 0.0;
     float weightSum = 0.0;
     [unroll]
     for (int i = 0; i < 4; i++)
     {
+        const float luma = TraceLuma(c[i].rgb);
+        lumaMin = min(lumaMin, luma);
+        lumaMax = max(lumaMax, luma);
+        linearColor += c[i] * bilinear[i];
         const float w = bilinear[i] * HdrWeight(c[i]);
-        color += c[i] * w;
+        weightedColor += c[i] * w;
         weightSum += w;
     }
-    return color / max(weightSum, 0.000001);
+    // Отношение яркости до 8 - билинейная смесь, от 32 - вес HdrWeight.
+    const float hdrMix = smoothstep(8.0, 32.0, lumaMax / max(lumaMin, 1e-4));
+    return lerp(linearColor, weightedColor / max(weightSum, 0.000001), hdrMix);
 }
 
 // Смешение истории с новой пробой с весом HdrWeight: доля новой пробы

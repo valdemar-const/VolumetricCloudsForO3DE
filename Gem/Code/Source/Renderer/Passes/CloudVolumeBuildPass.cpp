@@ -113,8 +113,9 @@ namespace VolumetricClouds
                 (material.m_absorptionCoefficient + material.m_scatteringCoefficient) * 1000.0f);
         }
 
-        // Диспатч покрывает только прямоугольник обновляемых блоков. Полная
-        // сетка - 31 млн потоков - стоит мс даже без работы.
+        // Диспатч покрывает только прямоугольник обновляемых блоков и слои
+        // каскадов с работой. Полная сетка - 31 млн потоков - стоит мс даже
+        // без работы.
         const uint32_t blockCells = CloudVolumeState::BlockCells;
         const uint32_t x0 = m_frame.m_dispatchX0 / blockCells;
         const uint32_t y0 = m_frame.m_dispatchY0 / blockCells;
@@ -122,9 +123,29 @@ namespace VolumetricClouds
             : (m_frame.m_dispatchX0 + m_frame.m_dispatchWidth + blockCells - 1) / blockCells - x0;
         const uint32_t blockHeight = m_frame.m_dispatchHeight == 0 ? 1u
             : (m_frame.m_dispatchY0 + m_frame.m_dispatchHeight + blockCells - 1) / blockCells - y0;
-        const uint32_t blockLayers = m_frame.m_dispatchWidth == 0 ? 1u : CloudVolumeState::CoarseSliceCount;
+        uint32_t firstLayer = 0;
+        uint32_t blockLayers = 1;
+        if (m_frame.m_dispatchWidth != 0)
+        {
+            // Проход считает каскад по номеру слоя блока: граница каскада
+            // кратна блоку.
+            uint32_t maxLayer = 0;
+            for (uint32_t cascade = 0; cascade < CloudVolumeState::CascadeCount; cascade++)
+            {
+                const CloudVolumeCascadeFrame& frame = m_frame.m_cascades[cascade];
+                if (frame.m_rectA.GetZ() <= 0.0f && frame.m_rectB.GetZ() <= 0.0f)
+                {
+                    continue;
+                }
+                const uint32_t layer = static_cast<uint32_t>(frame.m_layout.GetX()) / blockCells;
+                firstLayer = AZStd::min(firstLayer, layer);
+                maxLayer = AZStd::max(maxLayer, layer + static_cast<uint32_t>(frame.m_layout.GetY()) / blockCells);
+            }
+            blockLayers = AZStd::max(maxLayer - firstLayer, 1u);
+        }
         AZ::RHI::ShaderInputNameIndex blockOriginIndex("m_blockOrigin");
-        m_shaderResourceGroup->SetConstant(blockOriginIndex, AZ::Vector2(static_cast<float>(x0), static_cast<float>(y0)));
+        m_shaderResourceGroup->SetConstant(blockOriginIndex,
+            AZ::Vector3(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(firstLayer)));
         SetTargetThreadCounts(blockWidth * blockCells, blockHeight * blockCells, blockLayers * blockCells);
 
         AZ::RPI::ComputePass::CompileResources(context);

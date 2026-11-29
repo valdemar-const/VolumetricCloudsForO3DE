@@ -39,8 +39,10 @@ partial ShaderResourceGroup PassSrg
     float4 m_cascadeRectA[7];
     float4 m_cascadeRectB[7];
 
-    // Номер блока левого нижнего угла диспатча, в блоках окна.
-    float2 m_blockOrigin;
+    // Номер блока левого нижнего угла диспатча, в блоках окна. Z - первый
+    // слой блока: диспатч покрывает слои только тех каскадов, у которых
+    // есть работа.
+    float3 m_blockOrigin;
 
     // Отладочный режим: 0 - плотность, 1 - константа, 2 - покрытие слоя,
     // 3 - влияние карты погоды, 4 - масштаб шума, 5 - шум формы, 6 - доля
@@ -152,7 +154,7 @@ bool BlockIsDirty(float4 rectA, float4 rectB, uint2 block)
 void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
 {
     // Группа по оси Z задаёт каскад и первый слой блока внутри каскада.
-    const int blockLayer = int(group_id.z);
+    const int blockLayer = int(group_id.z) + int(PassSrg::m_blockOrigin.z);
     int cascade = -1;
     int cascadeBlockSlice = 0;
     [unroll]
@@ -171,7 +173,7 @@ void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
         return;
     }
 
-    const int2 block = int2(PassSrg::m_blockOrigin) + int2(group_id.xy);
+    const int2 block = int2(PassSrg::m_blockOrigin.xy) + int2(group_id.xy);
     if (!BlockIsDirty(PassSrg::m_cascadeRectA[cascade], PassSrg::m_cascadeRectB[cascade], block))
     {
         return;

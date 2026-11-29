@@ -47,6 +47,23 @@ namespace VolumetricClouds
     // Значение 1 перестраивает объём целиком и сбрасывается обратно в 0.
     AZ_CVAR(bool, r_cloudscapeVolumeRebuild, false, nullptr, AZ::ConsoleFunctorFlags::Null,
         "Set to 1 to rebuild the whole cloud density volume.");
+    // Стенд равномерного полёта: камера идёт с постоянной скоростью по
+    // направлению от начала кадра. Внешние вызовы камеры дают до пятой
+    // части кадров длиннее 17.5 мс даже в покое, и замер движения теряет
+    // смысл.
+    AZ_CVAR(bool, r_cloudscapeFlyTest, false, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Fly the camera at a constant speed for frame time measurement.");
+    AZ_CVAR(float, r_cloudscapeFlySpeedKmh, 7200.0f, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Speed of r_cloudscapeFlyTest, kilometres per hour.");
+    AZ_CVAR(AZ::Vector3, r_cloudscapeFlyDirection, AZ::Vector3(1.0f, 0.0f, 0.0f), nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Direction of r_cloudscapeFlyTest in world coordinates.");
+    // Стартовое положение и направление взгляда камеры стенда, метры.
+    // Ненулевой вектор положения задаёт старт: камера смотрит из
+    // r_cloudscapeFlyViewPosition в сторону r_cloudscapeFlyViewDirection.
+    AZ_CVAR(AZ::Vector3, r_cloudscapeFlyViewPosition, AZ::Vector3::CreateZero(), nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Start camera position of r_cloudscapeFlyTest, metres. Zero keeps the level camera.");
+    AZ_CVAR(AZ::Vector3, r_cloudscapeFlyViewDirection, AZ::Vector3(0.0f, 1.0f, 0.0f), nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Start view direction of r_cloudscapeFlyTest.");
 
     void CloudscapeFeatureProcessor::Reflect(AZ::ReflectContext* context)
     {
@@ -93,6 +110,7 @@ namespace VolumetricClouds
 
     void CloudscapeFeatureProcessor::Simulate(const SimulatePacket&)
     {
+        TrackFrameTime();
         ResizeOutputAttachmentsIfNeeded();
         UpdateCloudVolume();
         // Проход SkyAtmosphere создают и удаляют вместе с компонентом неба,
@@ -130,6 +148,27 @@ namespace VolumetricClouds
         }
     }
 
+    void CloudscapeFeatureProcessor::TrackFrameTime()
+    {
+        const auto now = AZStd::chrono::steady_clock::now();
+        // Первый кадр после паузы редактора в замер не входит.
+        const float deltaMs = AZStd::chrono::duration_cast<AZStd::chrono::duration<float, AZStd::milli>>(now - m_lastFrameTime).count();
+        m_lastFrameTime = now;
+        m_maxFrameMs = AZStd::max(m_maxFrameMs, deltaMs);
+        m_framesOver17Ms += deltaMs > 17.5f ? 1u : 0u;
+        m_framesOver25Ms += deltaMs > 25.0f ? 1u : 0u;
+        m_framesOver50Ms += deltaMs > 50.0f ? 1u : 0u;
+        if (r_cloudscapeVolumeDebug && (m_frameCounter % 120) == 0)
+        {
+            AZ_Info(LogName, "Frame ms: max %.1f, over 17.5 ms: %u, over 25 ms: %u, over 50 ms: %u\n",
+                m_maxFrameMs, m_framesOver17Ms, m_framesOver25Ms, m_framesOver50Ms);
+            m_maxFrameMs = 0.0f;
+            m_framesOver17Ms = 0;
+            m_framesOver25Ms = 0;
+            m_framesOver50Ms = 0;
+        }
+    }
+
     void CloudscapeFeatureProcessor::LogGpuTiming()
     {
         AZ::RPI::Pass* passes[] = { m_cloudVolumeBuildPass, m_cloudscapeComputePass, m_cloudscapeReprojectionPass, m_cloudscapeRenderPass };
@@ -157,9 +196,8 @@ namespace VolumetricClouds
         {
             return;
         }
-        // AZ_Printf пишет в Game.log лаунчера; AZ_Info новый логгер в лаунчере
-        // отфильтровывает, и замеры терялись.
-        AZ_Printf("Cloudscape", "GPU ms: volume %.3f (max %.3f), march %.3f (max %.3f), reprojection %.3f, raster %.3f\n",
+        // Замеры пишут через AZ_Info: AZ_Printf лаунчер не пишет в Game.log.
+        AZ_Info(LogName, "GPU ms: volume %.3f (max %.3f), march %.3f (max %.3f), reprojection %.3f, raster %.3f\n",
             toMs(m_cloudVolumeBuildPass), m_maxVolumeMs, toMs(m_cloudscapeComputePass), m_maxMarchMs,
             toMs(m_cloudscapeReprojectionPass), toMs(m_cloudscapeRenderPass));
         m_maxVolumeMs = 0.0;
@@ -397,6 +435,36 @@ namespace VolumetricClouds
             AZStd::chrono::duration_cast<AZStd::chrono::duration<float>>(now - m_lastVolumeUpdateTime).count(), 0.0f, 0.5f);
         m_lastVolumeUpdateTime = now;
 
+        if (r_cloudscapeFlyTest)
+        {
+            // Старт из заданного положения: один раз. Направление полёта
+            // при нулевом векторе берут из направления взгляда.
+            AZ::Vector3 direction = r_cloudscapeFlyDirection;
+            if (!m_flyTestStarted)
+            {
+                m_flyTestStarted = true;
+                const AZ::Vector3 startPosition = r_cloudscapeFlyViewPosition;
+                if (!startPosition.IsClose(AZ::Vector3::CreateZero(), 0.01f))
+                {
+                    const AZ::Vector3 viewDirection = r_cloudscapeFlyViewDirection;
+                    const AZ::Transform view = AZ::Transform::CreateLookAt(
+                        startPosition, startPosition + viewDirection.GetNormalizedSafe(), AZ::Transform::Axis::YNegative);
+                    viewportContext->SetCameraTransform(view);
+                }
+                if (direction.IsClose(AZ::Vector3::CreateZero(), 0.01f))
+                {
+                    direction = r_cloudscapeFlyViewDirection;
+                }
+            }
+            // Камеру двигают после чтения позиции: окно объёма сдвигается
+            // на кадр позже камеры, как при полёте игрока.
+            const float speedKmPerSec = r_cloudscapeFlySpeedKmh / 3600.0f;
+            const AZ::Vector3 deltaKm = direction.GetNormalizedSafe() * (speedKmPerSec * deltaTimeSec);
+            AZ::Transform cameraTransform = viewportContext->GetCameraTransform();
+            cameraTransform.SetTranslation(cameraTransform.GetTranslation() + deltaKm * 1000.0f);
+            viewportContext->SetCameraTransform(cameraTransform);
+        }
+
         if (r_cloudscapeVolumeRebuild)
         {
             m_volumeState.RequestFullRebuild();
@@ -417,15 +485,25 @@ namespace VolumetricClouds
         {
             const CloudVolumeCascadeFrame& first = m_volumeFrame.m_cascades[0];
             const CloudVolumeCascadeFrame& last = m_volumeFrame.m_cascades[3];
-            AZ_Printf("Cloudscape", "Volume: dispatch %ux%u at (%u,%u), wind (%.3f %.3f %.3f) km, camera (%.1f %.1f) km\n",
+            AZStd::string active;
+            for (uint32_t index = 0; index < CloudVolumeState::CascadeCount; index++)
+            {
+                const CloudVolumeCascadeFrame& cascade = m_volumeFrame.m_cascades[index];
+                if (cascade.m_rectA.GetZ() > 0.0f || cascade.m_rectB.GetZ() > 0.0f)
+                {
+                    active += AZStd::string::format("%u ", index);
+                }
+            }
+            AZ_Info(LogName, "Volume: cascades with work: %s\n", active.c_str());
+            AZ_Info(LogName, "Volume: dispatch %ux%u at (%u,%u), wind (%.3f %.3f %.3f) km, camera (%.1f %.1f) km\n",
                 m_volumeFrame.m_dispatchWidth, m_volumeFrame.m_dispatchHeight, m_volumeFrame.m_dispatchX0, m_volumeFrame.m_dispatchY0,
                 m_volumeFrame.m_windOffsetKm.GetX(), m_volumeFrame.m_windOffsetKm.GetY(), m_volumeFrame.m_windOffsetKm.GetZ(),
                 cameraPositionKm.GetX(), cameraPositionKm.GetY());
-            AZ_Printf("Cloudscape", "Volume: cascade0 window (%.0f %.0f) voxel %.4f km, rectA (%.0f %.0f %.0f %.0f), rectB (%.0f %.0f %.0f %.0f)\n",
+            AZ_Info(LogName, "Volume: cascade0 window (%.0f %.0f) voxel %.4f km, rectA (%.0f %.0f %.0f %.0f), rectB (%.0f %.0f %.0f %.0f)\n",
                 first.m_window.GetX(), first.m_window.GetY(), first.m_window.GetZ(),
                 first.m_rectA.GetX(), first.m_rectA.GetY(), first.m_rectA.GetZ(), first.m_rectA.GetW(),
                 first.m_rectB.GetX(), first.m_rectB.GetY(), first.m_rectB.GetZ(), first.m_rectB.GetW());
-            AZ_Printf("Cloudscape", "Volume: cascade3 window (%.0f %.0f) voxel %.3f km, layout (%.0f %.0f %.2f %.3f)\n",
+            AZ_Info(LogName, "Volume: cascade3 window (%.0f %.0f) voxel %.3f km, layout (%.0f %.0f %.2f %.3f)\n",
                 last.m_window.GetX(), last.m_window.GetY(), last.m_window.GetZ(),
                 last.m_layout.GetX(), last.m_layout.GetY(), last.m_layout.GetZ(), last.m_layout.GetW());
         }
