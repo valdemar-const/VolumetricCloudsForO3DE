@@ -30,6 +30,8 @@ static const float LightMarchDetailMip = 1.6;
 // теневых сторон. Тени получают долями солнца тёплый тон, а с синим светом
 // неба дают серо-бурые пятна. Значение 4.0 убирает тон, но среда света
 // становится плотнее среды взгляда — это не решение, а мера эффекта.
+// При DiffusionMultipleScattering и физической экстинкции переключатель
+// не нужен: октавы на пробах тела не работают.
 static const float LightOpticalScale = 1.0;
 static const float3 LumaWeights = float3(0.2126, 0.7152, 0.0722);
 // Переключатель света тела. false - тело задаёт только непрозрачность
@@ -850,6 +852,11 @@ float SampleDiffusionThickness(float3 posKm, float3 normal, float distanceKm)
 // 3- From GPU Pro 7. Real-Time Voumetric Cloudscapes.
 //    a. Use cone sampling of increasing radius.
 //    b. Powder Sugar effect.
+// 4- Плоский слой по нормали тела (DiffusionSource): Eddington, "On the
+//    Radiative Equilibrium of the Stars" (1916); Chandrasekhar,
+//    "Radiative Transfer" (1960). При useDiffusion он заменяет на пробах
+//    тела октавы 1..N-1, а октава 0 даёт однократное рассеяние e^(-τs).
+//    В октавах параметр a даёт для октавы 0 затухание e^(-a·τs).
 // silverLuminance - часть возвращённого света, которую дала серебряная
 // кайма. Кайма - однократное рассеяние в тонком месте, поэтому вызывающий
 // код снимает её с непрозрачной доли пикселя.
@@ -1035,8 +1042,10 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     const int octaveCount = useDiffusion ? 1 : MAX_OCTAVES;
     for (int N = 0; N < octaveCount; N++)
     {
-        // Beer Law
-        const float powA = powABC.x;
+        // Beer Law. В ветке диффузии октава 0 — настоящее однократное
+        // рассеяние с затуханием e^(-τs). Параметр октав a (0.27 в Hello)
+        // даёт e^(-a·τs) и завышает прямой свет в полутени в разы.
+        const float powA = (useDiffusion && N == 0) ? 1.0 : powABC.x;
         const float attenuatedTransmittance = exp(-powA*opticalDepth);
         diffuseTransmittance += attenuatedTransmittance * powABC.y;
         diffuseWeightSum += powABC.y;
