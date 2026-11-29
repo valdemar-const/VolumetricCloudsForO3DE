@@ -109,7 +109,8 @@ void BuildFlatTexel(int cascade, int2 cell, int texelX, int texelY, uint3 thread
             // это оболочка, как в марше взгляда.
             float marchDensity;
             float bodyDensity;
-            SampleCloudDensityBoth(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0, marchDensity, bodyDensity);
+            float lightDensity;
+            SampleCloudDensityBoth(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0, marchDensity, bodyDensity, lightDensity);
             const float density = marchDensity;
             depthKm += density * stepKm;
             if (density > 0.02)
@@ -240,8 +241,9 @@ void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
                 // оболочка, у объёмных типов эрозию объём всё равно усреднит.
                 float marchDensity;
                 float bodyDensity;
+                float lightDensity;
                 SampleCloudDensityBoth(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, false, 0.0,
-                    marchDensity, bodyDensity);
+                    marchDensity, bodyDensity, lightDensity);
                 if (PassSrg::m_debugMode == 0u)
                 {
                     densitySum += marchDensity;

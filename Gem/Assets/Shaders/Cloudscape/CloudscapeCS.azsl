@@ -27,7 +27,13 @@ static const bool SurfaceLight = false;
 static const float SurfaceAlbedo = 0.9;
 // Плотность оболочки, с которой проба принадлежит телу облака: любое
 // видимое облако - тело, порог отсекает лишь исчезающе слабую бахрому.
+// Врата тела BodyGate, дымка промежутков VoidHaze и пол света LightFloor
+// заданы в CloudscapeDensity.azsli вместе с плотностью марша.
 static const float BodyDensity = 0.05;
+// Плотность оболочки, которой хватает видимому облаку: после выхода луча
+// из такого облака пиксель непрозрачен. Ореол и выеденный эрозией край
+// её не достигают и остаются прозрачными.
+static const float OpaqueEnvelopeDensity = 0.07;
 // Шаг градиента для нормали поверхности, км.
 static const float NormalOffsetKm = 0.025;
 
@@ -644,10 +650,11 @@ float3 SampleBodyNormal(float3 posKm, float offsetKm, float distanceKm, float mi
         {
             float marchDensity;
             float bodyDensity;
+            float lightDensity;
             // Нормаль сглаживают мипом выше: мелкая деталь на пробах 25 м
             // даёт зернистую нормаль и рваные границы затенения.
             density = SampleCloudDensityBoth(probePosKm, PassSrg::m_uvwScale, mipLevel + 1.0, PassSrg::GetHeightFraction(probePosKm), true,
-                0.0, marchDensity, bodyDensity);
+                0.0, marchDensity, bodyDensity, lightDensity);
         }
         gradient += Tetra[i] * density;
     }
@@ -747,13 +754,21 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
             }
             else
             {
-                // Солнце у горизонта точки светит под подошву. Дешёвый отсчёт
-                // без клубов основания видит ровное плоское дно и гасит этот
-                // свет. Поэтому ближние отсчёты берут полными, с рельефом дна.
-                // Ближние 4 км: первые три отсчёта (8, 16, 32 м) читают эрозию
-                // поверхности, иначе тени в ложбинах между клубами пропадают.
-                const bool fullLightSample = (sunUpCos < 0.1 && stepIdx < 4) || (stepIdx < 3 && lightDistanceKm < 4.0);
-                sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample, 0.0);
+                // Отсчёты марша к солнцу видят среду с эрозией: большую из
+                // плотности с эрозией и световой плотности (оболочка с полом
+                // LightFloor в промежутках). Дешёвый отсчёт читает сплошную
+                // оболочку, τ насыщается на первых сотнях метров, и свет на
+                // поверхности не зависит от клубов вокруг точки: основание
+                // снизу — ровный серый лист. Полный отсчёт нужен и у
+                // горизонта: солнце светит под подошву, и рельеф дна держит
+                // тени между клубами.
+                const bool fullLightSample = lightDistanceKm < 4.0;
+                float lightMarchDensity;
+                float lightBodyDensity;
+                float lightFloorDensity;
+                const float lightErodedDensity = SampleCloudDensityBoth(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction,
+                    fullLightSample, 0.0, lightMarchDensity, lightBodyDensity, lightFloorDensity);
+                sampledCloudDensity = max(lightErodedDensity, lightFloorDensity);
             }
             if(sampledCloudDensity > 0)
             {
@@ -762,7 +777,10 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         }
 
         distanceMultipler *= 2; // Doubling at each step makes a huge difference.
-        mipLevel += 1.0;
+        // Мип отсчётов не растёт: detailFade гасит эрозию на мипе выше
+        // нуля при MaxMipLevels 1, и дальние отсчёты снова видели бы
+        // сплошную оболочку. Зерно дальних отсчётов усредняют конус и
+        // перенос истории.
     }
 
     // Трансмиссия атмосферы: солнце у горизонта тусклее и краснее.
@@ -1271,7 +1289,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         {
             float mapMarchDensity;
             float mapBodyDensity;
-            SampleCloudDensityBoth(mapPosKm, PassSrg::m_uvwScale, 0.0, mapHeightFraction, true, 0.0, mapMarchDensity, mapBodyDensity);
+            float mapLightDensity;
+            SampleCloudDensityBoth(mapPosKm, PassSrg::m_uvwScale, 0.0, mapHeightFraction, true, 0.0, mapMarchDensity, mapBodyDensity,
+                mapLightDensity);
             mapDensity = mapBodyDensity;
         }
         float3 mapColor = mapDensity.xxx;
@@ -1477,8 +1497,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     float prevT = 0.0;
     float debugMaxDensity = 0.0;
     float debugMaxBodyDensity = 0.0;
-    // Вход в тело облака и пропускание на выходе из него.
+    // Вход в тело облака, максимум плотности оболочки вдоль пути и
+    // пропускание на выходе из него.
     bool bodyProcessed = false;
+    float bodyMaxDensity = 0.0;
     float bodyExitTransmittance = -1.0;
     // Кэш занятости: каскад, блок и его признак пустоты.
     int occupancyCascade = -1;
@@ -1566,41 +1588,61 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const float heightFraction = PassSrg::GetHeightFraction(rayWorldPosKm);
         const float mipLevel = clamp(log2(max(distanceFromCameraKm * 1000.0 * 0.001 / baseTexelM, 1.0)), 0.0, maxMip);
         // Альфу и вес интегрирования ведёт плотность марша: у типов с телом
-        // это оболочка без эрозии, у объёмных типов - плотность с эрозией.
-        // Эрозию у поверхности читает только марш к солнцу: она меняет свет,
-        // а не видимость. Поэтому проба взгляда идёт без детального шума.
+        // это оболочка — полная в клубах эрозии, тонкая в промежутках
+        // (VoidHaze); у объёмных типов — плотность с эрозией. Рассеяние
+        // ведёт большая из плотности с эрозией и плотности марша. Проба в
+        // пустоте дешёвая: вне облака эрозия не нужна. Проба в теле полная:
+        // эрозия даёт структуру клубов, рельеф основания — клубы низа.
         float sampledCloudDensity;
         float sampledBodyDensity;
+        float sampledErodedDensity;
         if (farBelt)
         {
             sampledCloudDensity = SampleVolumeDensity(rayWorldPosKm, distanceFromCameraKm);
             sampledBodyDensity = sampledCloudDensity;
+            sampledErodedDensity = sampledCloudDensity;
         }
         else
         {
-            SampleCloudDensityBoth(rayWorldPosKm, uvwScale, mipLevel, heightFraction, false, 0.0,
-                sampledCloudDensity, sampledBodyDensity);
+            float sampledLightDensity;
+            sampledErodedDensity = SampleCloudDensityBoth(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace, 0.0,
+                sampledCloudDensity, sampledBodyDensity, sampledLightDensity);
             if (PassSrg::m_volumeEnabled != 0u && distanceFromCameraKm >= VolumeNearBlendStartKm)
             {
                 const float blend = smoothstep(VolumeNearBlendStartKm, VolumeNearBlendEndKm, distanceFromCameraKm);
                 const float volumeDensity = SampleVolumeDensity(rayWorldPosKm, distanceFromCameraKm);
                 sampledCloudDensity = lerp(sampledCloudDensity, volumeDensity, blend);
                 sampledBodyDensity = lerp(sampledBodyDensity, volumeDensity, blend);
+                sampledErodedDensity = lerp(sampledErodedDensity, volumeDensity, blend);
             }
         }
         sampledCloudDensity *= 1.0 - FlatLayerWeight(distanceToInnerSphereKm + sampleT);
         sampledBodyDensity *= 1.0 - FlatLayerWeight(distanceToInnerSphereKm + sampleT);
-        // Тело - плотность тела не ниже BodyDensity. Первый выход из тела
-        // после входа - граница видимости: за первым облаком всё невидимо,
-        // и тонкое тело остаётся непрозрачным: толщина меняет свет, а не альфу.
+        sampledErodedDensity *= 1.0 - FlatLayerWeight(distanceToInnerSphereKm + sampleT);
+        // Тело — сырая оболочка не ниже BodyDensity. Вход в тело и выход из
+        // него — границы облака. Оболочка вдоль пути достигла плотности не
+        // ниже OpaqueEnvelopeDensity: это видимое облако, и на выходе луч
+        // непрозрачен — фон за облаком невидим, а клубы и промежутки внутри
+        // остались видны. Тонкий ореол и выеденный эрозией край не
+        // принуждаются: луч идёт дальше.
         const bool inBody = sampledBodyDensity >= BodyDensity;
         debugMaxBodyDensity = max(debugMaxBodyDensity, sampledBodyDensity);
+        if (inBody)
+        {
+            bodyProcessed = true;
+            bodyMaxDensity = max(bodyMaxDensity, sampledBodyDensity);
+        }
         // Выход считают только после обработанной пробы тела: проба входа
         // найдена крупным шагом пустоты и без возврата обрабатывается сразу.
         if (bodyProcessed && !inBody)
         {
-            bodyExitTransmittance = totalTransmittance;
-            break;
+            if (bodyMaxDensity >= OpaqueEnvelopeDensity)
+            {
+                bodyExitTransmittance = totalTransmittance;
+                break;
+            }
+            bodyProcessed = false;
+            bodyMaxDensity = 0.0;
         }
         // Отладка r_cloudscapeVolumeMarchDebug 1: максимум плотности вдоль
         // луча по всем отсчётам.
@@ -1636,6 +1678,12 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         }
 
         const float stepTransmittance = exp(-eCoef * sampledCloudDensity * stepSizeKm);
+        // Рассеивающая плотность - большая из плотности с эрозией и
+        // плотности марша. В клубе обе равны оболочке, в промежутке
+        // остаётся доля ScatterFloor оболочки. Непрозрачность шага ведёт
+        // плотность марша: клуб непрозрачен, промежуток просвечивает.
+        const float scatterDensity = max(sampledErodedDensity, sampledCloudDensity);
+        const float scatterTransmittance = exp(-eCoef * scatterDensity * stepSizeKm);
         // Отладка r_cloudscapeVolumeMarchDebug 8 и 10: только прямое
         // солнце, без света неба.
         const bool sunOnly = PassSrg::m_debugMode == 8u || PassSrg::m_debugMode == 10u;
@@ -1661,7 +1709,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const float3 luminance = directLuminance + ambientLuminance;
 
         // Энергосберегающее интегрирование по отрезку (Hillaire, Frostbite 2016).
-        const float3 integScatt = (luminance - luminance * stepTransmittance) / eCoef;
+        const float3 integScatt = (luminance - luminance * scatterTransmittance) / eCoef;
         totalColor += totalTransmittance * integScatt;
 
         // Тело: вход отмечают один раз. В схеме SurfaceLight здесь же
@@ -1709,13 +1757,13 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             opaqueLuminance = surfaceSunLuminance;
             opaqueAmbient = surfaceSkyLuminance;
         }
-        const float3 directIntegScatt = (directLuminance - directLuminance * stepTransmittance) / eCoef;
+        const float3 directIntegScatt = (directLuminance - directLuminance * scatterTransmittance) / eCoef;
         directColor += totalTransmittance * directIntegScatt;
-        ambientColor += totalTransmittance * (ambientLuminance - ambientLuminance * stepTransmittance) / eCoef;
+        ambientColor += totalTransmittance * (ambientLuminance - ambientLuminance * scatterTransmittance) / eCoef;
         if (SurfaceLight)
         {
-            directColorLambert += totalTransmittance * (opaqueLuminance - opaqueLuminance * stepTransmittance) / eCoef;
-            ambientColorLambert += totalTransmittance * (opaqueAmbient - opaqueAmbient * stepTransmittance) / eCoef;
+            directColorLambert += totalTransmittance * (opaqueLuminance - opaqueLuminance * scatterTransmittance) / eCoef;
+            ambientColorLambert += totalTransmittance * (opaqueAmbient - opaqueAmbient * scatterTransmittance) / eCoef;
         }
         const float depthWeight = totalTransmittance * (1.0 - stepTransmittance);
         depthWeightedSumKm += depthWeight * (distanceToInnerSphereKm + sampleT);
@@ -1741,8 +1789,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // отображают непрерывно: 1 % даёт нуль, 100 % - 100 %. Ступень у
     // порога выхода марша мерцала бы на кромке, где отсчёты пересекают
     // порог то в одном кадре, то в другом.
-    // Выход из тела: пиксель непрозрачен, яркость - средняя по пройденному
-    // пути. Деление на вес пути сохраняет её при любой толщине тела.
+    // Выход из видимого облака (оболочка достигла OpaqueEnvelopeDensity):
+    // пиксель непрозрачен, яркость - средняя по пройденному пути. Деление
+    // на вес пути сохраняет её при любой толщине тела и не даёт чёрного
+    // пикселя в выеденном эрозией промежутке.
     if (bodyExitTransmittance >= 0.0)
     {
         const float bodyWeight = max(1.0 - bodyExitTransmittance, 0.05);

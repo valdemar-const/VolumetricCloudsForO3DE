@@ -200,9 +200,31 @@ static const float DetailFineShare = 0.35;
 // растёт от нуля до единицы на этой полосе; дальше её сужает ползунок
 // Cloud Edge Sharpness.
 static const float DetailBand = 0.1;
-// Толщина поверхностного слоя эрозии в единицах поля формы над порогом
-// покрытия. Глубже тело облака сплошное.
-static const float ErosionShell = 0.05;
+// Толщина слоя эрозии в единицах поля формы над порогом покрытия.
+// Всё облако лежит в одной полосе DetailBand над порогом (избыток поля
+// 0.04-0.12), поэтому любой слой меньше единицы покрывает его целиком.
+// Значение больше единицы — эрозия по всему объёму; тело от эрозии
+// держит сдвиг порога в долях полосы (см. EvaluateCloudType).
+static const float ErosionShell = 1000.0;
+// Крутизна врат тела. Оболочка типа с телом непрозрачна там, где
+// плотность с эрозией выше 1 / BodyGate. Без врат эрозия вырезает клубы
+// позади сплошной границы оболочки: снизу основание — ровный серый
+// потолок, а у края нет силуэта клубов. Врата открываются на первых
+// метрах рампы эрозии, поэтому кромка клуба резкая, а за первым клубом
+// тело непрозрачно по оболочке.
+static const float BodyGate = 8.0;
+// Доля оболочки, которую промежутки между клубами эрозии дают взгляду.
+// Плотность марша типа с телом не падает ниже неё. Промежуток должен
+// остаться прозрачным на пути в сотни метров: иначе клубы за ним
+// закрывает ровная завеса. Фон за облаком скрывает не дымка, а правило
+// выхода из оболочки в марше.
+static const float VoidHaze = 0.05;
+// Доля оболочки, которую промежутки дают лучу солнца. Свет к точке идёт
+// конусом и старшими октавами рассеяния: он видит среду, усреднённую по
+// окрестности, а не точный луч. Без пола промежуток для солнца пуст, и
+// клубы основания не затеняют друг друга: снизу основание светится
+// ровным листом.
+static const float LightFloor = 0.3;
 
 // Порог покрытия, при котором облака закрывают долю неба @fraction.
 float CoverageForFraction(float fraction, CloudTypeCharacter character)
@@ -291,13 +313,10 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
     if (character.m_detailCarve > 0.0)
     {
         // Порог покрытия сдвигают эрозией детальным шумом: порог равен
-        // (1 - покрытие) + покрытие x эрозия, поэтому клубы не выходят за
-        // оболочку покрытия и не прорастают в пустое небо. Прежняя формула
-        // Remap(result, e, 1, 0, 1) давала ту же изоповерхность, но с
-        // линейным переходом по высоте держала узор «стенки по границам
-        // ячеек» на всей нижней половине облака. m_detailCarve масштабирует
-        // эрозию. Полоса плотности задана отдельно, поэтому кромка резкая
-        // при любой глубине ложбин.
+        // (1 - покрытие) + DetailBand x эрозия (см. ниже), поэтому клубы
+        // не выходят за оболочку покрытия и не прорастают в пустое небо.
+        // m_detailCarve масштабирует эрозию. Полоса плотности задана
+        // отдельно, поэтому кромка резкая при любой глубине ложбин.
         // Клубы растут на всей высоте, кроме нижних 5%, где эрозия выедает
         // центры ячеек (рыхлые клочья основания, Schneider 2015).
         const float billow = saturate(h * 20.0);
@@ -308,13 +327,20 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
         // Эрозию обрезают нулём снизу: клубы растут только до оболочки
         // порога покрытия и не прорастают в пустое небо.
         const float erosion = erosionScale * max(lerp(baseErosion, billowErosion, billow), 0.0);
-        // Эрозия режет только поверхностный слой толщиной ErosionShell в
-        // единицах поля формы над порогом покрытия. Глубже тело сплошное.
-        // Слой задан в единицах поля, а не в метрах и не по высоте: тонкое
-        // и толстое облако ведут себя одинаково, доля неба не зависит от
-        // глубины ложбин.
+        // Порог сдвигают на долю полосы плотности, а не на единицы поля.
+        // Избыток поля над порогом у облака около одной полосы: шум формы
+        // 0.56-0.71 при пороге 0.6. Сдвиг coverage * erosion до 0.48 единицы
+        // в 4-8 раз больше избытка и выедает облако целиком — остаются
+        // места с наименьшей эрозией. Со сдвигом DetailBand * erosion
+        // относительная плотность с эрозией равна оболочке минус эрозия
+        // (Schneider, Nubis): тело остаётся там, где она выше эрозии,
+        // естся только край.
+        // Слой ErosionShell ограничивал эрозию приповерхностной зоной в
+        // единицах поля. Всё облако лежит в одной полосе, поэтому слой
+        // ничего не менял; значение больше единицы — эрозия по всему
+        // объёму. Механизм оставлен для анализа.
         const float shell = 1.0 - smoothstep(0.0, ErosionShell, field - (1.0 - coverage));
-        const float threshold = 1.0 - coverage + coverage * erosion * shell;
+        const float threshold = 1.0 - coverage + DetailBand * erosion * shell;
         result = saturate(Remap(field, threshold, threshold + DetailBand, 0.0, 1.0));
         envelope = saturate(Remap(field, 1.0 - coverage, 1.0 - coverage + DetailBand, 0.0, 1.0));
     }
@@ -354,11 +380,21 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
 //        серебряной каймы отсчёты марша идут по одним позициям, и стенка
 //        эрозии тоньше шага марша пропадает целиком - на облаке остаётся
 //        кольцо. Добавка сглаживает эрозию до масштаба шага.
+// @param marchDensity - плотность для непрозрачности и рассеяния взглядом:
+//        у типов с телом оболочка, полная в клубах эрозии (врата BodyGate)
+//        и тонкая в промежутках (VoidHaze); у объёмных типов - плотность
+//        с эрозией.
+// @param bodyDensity - сырая оболочка типов с телом без врат: ею марш
+//        взгляда находит вход в облако и выход из него.
+// @param lightDensity - плотность для марша к солнцу: у типов с телом
+//        оболочка с полом LightFloor в промежутках, у объёмных типов -
+//        плотность с эрозией.
 float SampleCloudDensityBoth(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise,
-    float detailMipBoost, out float marchDensity, out float bodyDensity)
+    float detailMipBoost, out float marchDensity, out float bodyDensity, out float lightDensity)
 {
     marchDensity = 0.0;
     bodyDensity = 0.0;
+    lightDensity = 0.0;
     if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
     {
         return 0.0;
@@ -639,40 +675,53 @@ float SampleCloudDensityBoth(float3 worldPosKm, float uvwScale, float mipLevel, 
     altocumulus.m_opaqueBody = 0.0;
 
     // Слои складывают по максимуму: в месте перекрытия слоев плотность
-    // не удваивается. Плотность марша: у типов с телом - оболочка, у
-    // объёмных типов - плотность с эрозией. Тело - оболочка типов с телом.
+    // не удваивается. Плотность марша: у типов с телом - оболочка, в
+    // клубах эрозии полная (врата BodyGate), в промежутках - доля
+    // VoidHaze; у объёмных типов - плотность с эрозией. Тело - сырая
+    // оболочка типов с телом. Световая плотность - как плотность марша,
+    // но с полом LightFloor.
     float layerEnvelope;
     float layerDensity;
     float density = 0.0;
+    float gate;
     layerDensity = EvaluateCloudType(heightFraction, PassSrg::m_stratusLayer, PassSrg::m_stratusShape, stratus, noise, layerEnvelope);
     density = max(density, layerDensity);
     marchDensity = lerp(layerDensity, layerEnvelope, stratus.m_opaqueBody);
     bodyDensity = layerEnvelope * stratus.m_opaqueBody;
+    lightDensity = marchDensity;
     layerDensity = EvaluateCloudType(heightFraction, PassSrg::m_stratocumulusLayer, PassSrg::m_stratocumulusShape, stratocumulus, noise, layerEnvelope);
     density = max(density, layerDensity);
-    marchDensity = max(marchDensity, lerp(layerDensity, layerEnvelope, stratocumulus.m_opaqueBody));
+    gate = saturate(BodyGate * layerDensity);
+    marchDensity = max(marchDensity, lerp(layerDensity, layerEnvelope * max(gate, VoidHaze), stratocumulus.m_opaqueBody));
     bodyDensity = max(bodyDensity, layerEnvelope * stratocumulus.m_opaqueBody);
+    lightDensity = max(lightDensity, lerp(layerDensity, layerEnvelope * max(gate, LightFloor), stratocumulus.m_opaqueBody));
     layerDensity = EvaluateCloudType(heightFraction, PassSrg::m_cumulusLayer, PassSrg::m_cumulusShape, cumulus, noise, layerEnvelope);
     density = max(density, layerDensity);
-    marchDensity = max(marchDensity, lerp(layerDensity, layerEnvelope, cumulus.m_opaqueBody));
+    gate = saturate(BodyGate * layerDensity);
+    marchDensity = max(marchDensity, lerp(layerDensity, layerEnvelope * max(gate, VoidHaze), cumulus.m_opaqueBody));
     bodyDensity = max(bodyDensity, layerEnvelope * cumulus.m_opaqueBody);
+    lightDensity = max(lightDensity, lerp(layerDensity, layerEnvelope * max(gate, LightFloor), cumulus.m_opaqueBody));
     layerDensity = EvaluateCloudType(heightFraction, PassSrg::m_altocumulusLayer, PassSrg::m_altocumulusShape, altocumulus, acNoise, layerEnvelope);
     density = max(density, layerDensity);
-    marchDensity = max(marchDensity, lerp(layerDensity, layerEnvelope, altocumulus.m_opaqueBody));
+    gate = saturate(BodyGate * layerDensity);
+    marchDensity = max(marchDensity, lerp(layerDensity, layerEnvelope * max(gate, VoidHaze), altocumulus.m_opaqueBody));
     bodyDensity = max(bodyDensity, layerEnvelope * altocumulus.m_opaqueBody);
+    lightDensity = max(lightDensity, lerp(layerDensity, layerEnvelope * max(gate, LightFloor), altocumulus.m_opaqueBody));
 
     const float weatherScale = weatherData.a * 2.0;
     marchDensity *= weatherScale;
     bodyDensity *= weatherScale;
+    lightDensity *= weatherScale;
     return density * weatherScale;
 }
 
-// Плотность с эрозией; плотность марша и тела не возвращают.
+// Плотность с эрозией; плотность марша, тела и света не возвращают.
 float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise,
     float detailMipBoost)
 {
     float marchDensity;
     float bodyDensity;
+    float lightDensity;
     return SampleCloudDensityBoth(worldPosKm, uvwScale, mipLevel, heightFraction, sampleHighFreqNoise, detailMipBoost,
-        marchDensity, bodyDensity);
+        marchDensity, bodyDensity, lightDensity);
 }
