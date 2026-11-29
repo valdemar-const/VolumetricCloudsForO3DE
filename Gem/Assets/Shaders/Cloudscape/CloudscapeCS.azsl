@@ -14,6 +14,15 @@
 #include "CloudscapeCommon.azsli"
 #include "CloudscapeDensity.azsli"
 
+// Переключатель света тела. false - тело задаёт только непрозрачность
+// и тени: непрозрачная доля пикселя светится объёмным светом марша.
+// true - непрозрачную долю заменяет диффузная поверхность: солнце по
+// закону Ламберта с нормалью входа, небо по полусфере вокруг неё.
+// Поверхность отбрасывает многократное рассеяние и кайму. Нормаль входа
+// лежит в слабом крае оболочки, где градиент плотности с эрозией -
+// шум: она мылит историю в покое и рассыпает кадр в движении. Схему
+// оставили для анализа.
+static const bool SurfaceLight = false;
 // Альбедо диффузной поверхности тела: облако почти не поглощает.
 static const float SurfaceAlbedo = 0.9;
 // Плотность оболочки, с которой проба принадлежит телу облака: любое
@@ -1655,58 +1664,59 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const float3 integScatt = (luminance - luminance * stepTransmittance) / eCoef;
         totalColor += totalTransmittance * integScatt;
 
-        // Тело: при первом входе находят нормаль его поверхности - градиент
-        // плотности с эрозией - и свет поверхности: облучённость неба для
-        // этой нормали и солнце по Ламберту с долей света, дошедшей до
-        // поверхности через тело по всем октавам рассеяния. Направление
-        // камеры и радиальная вертикаль нормаль поверхности не заменяют:
-        // освещённая сторона и тень должны следовать форме тела.
+        // Тело: вход отмечают один раз. В схеме SurfaceLight здесь же
+        // находят нормаль поверхности - градиент плотности с эрозией - и
+        // свет поверхности: облучённость неба для этой нормали и солнце по
+        // закону Ламберта с долей света, дошедшей до поверхности через тело
+        // по всем октавам рассеяния.
         if (inBody)
         {
             bodyProcessed = true;
             if (!surfaceFound)
             {
                 surfaceFound = true;
-                surfaceNormal = SampleBodyNormal(rayWorldPosKm, max(stepSizeKm * 0.5, NormalOffsetKm), distanceFromCameraKm,
-                    mipLevel, -rayDirection);
-                float3 surfaceNormalIrradiance;
-                float3 surfaceUpIrradiance;
-                PassSrg::IntegrateSkyIrradiance(surfaceDeckPosKm, surfaceNormal, surfaceNormalIrradiance, surfaceUpIrradiance);
-                // Нижнюю полусферу поверхности - землю и тело под ней - LUT не
-                // покрывает; её свет равен свету верхней полусферы, а доля
-                // растёт, чем шире поверхность смотрит вниз.
-                const float lowerShare = 0.5 * (1.0 - saturate(dot(surfaceNormal, normalize(surfaceDeckPosKm))));
-                surfaceSkyRadiance = (surfaceNormalIrradiance + lowerShare * surfaceUpIrradiance) * (1.0 / 3.14159265);
-                const float3 sunIrradiance = PassSrg::GetScaledSunColor() * sunTransmittanceAtSample;
-                surfaceSunLuminance = sunIrradiance * diffuseTransmittance
-                    * saturate(dot(surfaceNormal, PassSrg::m_directionTowardsTheSun)) * (SurfaceAlbedo / 3.14159265) * eCoef;
-                surfaceSkyLuminance = sunOnly ? float3(0.0, 0.0, 0.0) : PassSrg::GetSurfaceAmbient(surfaceSkyRadiance);
+                if (SurfaceLight)
+                {
+                    surfaceNormal = SampleBodyNormal(rayWorldPosKm, max(stepSizeKm * 0.5, NormalOffsetKm), distanceFromCameraKm,
+                        mipLevel, -rayDirection);
+                    float3 surfaceNormalIrradiance;
+                    float3 surfaceUpIrradiance;
+                    PassSrg::IntegrateSkyIrradiance(surfaceDeckPosKm, surfaceNormal, surfaceNormalIrradiance, surfaceUpIrradiance);
+                    // Нижнюю полусферу поверхности - землю и тело под ней - LUT не
+                    // покрывает; её свет равен свету верхней полусферы, а доля
+                    // растёт, чем шире поверхность смотрит вниз.
+                    const float lowerShare = 0.5 * (1.0 - saturate(dot(surfaceNormal, normalize(surfaceDeckPosKm))));
+                    surfaceSkyRadiance = (surfaceNormalIrradiance + lowerShare * surfaceUpIrradiance) * (1.0 / 3.14159265);
+                    const float3 sunIrradiance = PassSrg::GetScaledSunColor() * sunTransmittanceAtSample;
+                    surfaceSunLuminance = sunIrradiance * diffuseTransmittance
+                        * saturate(dot(surfaceNormal, PassSrg::m_directionTowardsTheSun)) * (SurfaceAlbedo / 3.14159265) * eCoef;
+                    surfaceSkyLuminance = sunOnly ? float3(0.0, 0.0, 0.0) : PassSrg::GetSurfaceAmbient(surfaceSkyRadiance);
+                }
             }
         }
 
-        // Непрозрачная доля пикселя - диффузная поверхность тела. Свет
-        // поверхности считают один раз на входе и не меняют вдоль луча:
-        // яркость объекта не зависит от того, как глубоко ушёл луч. Иначе
-        // позиции проб читаются на грани кольцами шагов. Свет неба -
-        // облучённость полусферы вокруг нормали: однократное рассеяние даёт
-        // четверть ламбертовой яркости, поэтому для тела берут поверхность.
-        // До входа в тело (тонкая бахрома) и в отладке 12 остаётся объёмный
-        // свет. Непрозрачность пикселя - оптическая толщина вдоль пути
-        // взгляда. Тонкий путь рассеивает однократно: кайма (узкая доля
-        // фазы) реальна. Толстый путь рассеивает многократно, как
-        // поверхность: яркость от угла взгляда не зависит, каймы нет.
+        // Непрозрачная доля пикселя светится объёмным светом марша: свет
+        // поверхности в ней не нужен. Интеграл вдоль луча одинаков у
+        // соседних пикселей, поэтому перенос истории его не мылит.
+        // Вес интегрирования ведёт оболочка без эрозии, поэтому тонкое
+        // тело непрозрачно. В схеме SurfaceLight непрозрачную долю
+        // заменяет поверхность: свет считают один раз на входе и не меняют
+        // вдоль луча, иначе позиции проб читаются кольцами шагов.
         float3 opaqueLuminance = directLuminance;
         float3 opaqueAmbient = ambientLuminance;
-        if (PassSrg::m_debugMode != 12u && surfaceFound)
+        if (SurfaceLight && PassSrg::m_debugMode != 12u && surfaceFound)
         {
             opaqueLuminance = surfaceSunLuminance;
             opaqueAmbient = surfaceSkyLuminance;
         }
         const float3 directIntegScatt = (directLuminance - directLuminance * stepTransmittance) / eCoef;
         directColor += totalTransmittance * directIntegScatt;
-        directColorLambert += totalTransmittance * (opaqueLuminance - opaqueLuminance * stepTransmittance) / eCoef;
         ambientColor += totalTransmittance * (ambientLuminance - ambientLuminance * stepTransmittance) / eCoef;
-        ambientColorLambert += totalTransmittance * (opaqueAmbient - opaqueAmbient * stepTransmittance) / eCoef;
+        if (SurfaceLight)
+        {
+            directColorLambert += totalTransmittance * (opaqueLuminance - opaqueLuminance * stepTransmittance) / eCoef;
+            ambientColorLambert += totalTransmittance * (opaqueAmbient - opaqueAmbient * stepTransmittance) / eCoef;
+        }
         const float depthWeight = totalTransmittance * (1.0 - stepTransmittance);
         depthWeightedSumKm += depthWeight * (distanceToInnerSphereKm + sampleT);
         depthWeightSum += depthWeight;
@@ -1835,7 +1845,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             result.m_color = float4(ambientColor, 1.0);
             return result;
         }
-        if (!surfaceFound)
+        // Режимы 21-23 показывают нормаль поверхности и свет для неё. Вне
+        // схемы SurfaceLight этих величин нет.
+        if (!surfaceFound || !SurfaceLight)
         {
             result.m_color = 0.0;
             return result;
@@ -1908,11 +1920,14 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // Плоский слой накрывает шар до горизонта и повторяет узор карты
     // погоды, поэтому слой на краю карты не гасят.
     const float totalAlpha = 1.0 - totalTransmittance;
-    // Непрозрачная доля пикселя следует закону Ламберта и не несёт каймы:
-    // прямой свет марша переводят на неё в меру этой доли. Свет неба
-    // переводят на поверхность тела так же.
-    totalColor += (directColorLambert - directColor) * totalAlpha;
-    totalColor += (ambientColorLambert - ambientColor) * totalAlpha;
+    // Схема SurfaceLight: непрозрачная доля пикселя следует закону Ламберта
+    // и не несёт каймы, поэтому прямой свет марша переводят на неё в меру
+    // этой доли. Свет неба переводят на поверхность тела так же.
+    if (SurfaceLight)
+    {
+        totalColor += (directColorLambert - directColor) * totalAlpha;
+        totalColor += (ambientColorLambert - ambientColor) * totalAlpha;
+    }
 
     result.m_color = float4(totalColor, totalAlpha);
     if (depthWeightSum > 0.0)
