@@ -674,7 +674,7 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
                 // без клубов основания видит ровное плоское дно и гасит этот
                 // свет. Поэтому ближние отсчёты берут полными, с рельефом дна.
                 const bool fullLightSample = sunUpCos < 0.1 && stepIdx < 4;
-                sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample, 0.0);
+                sampledCloudDensity = SampleCloudDensity(posInConeKm, PassSrg::m_uvwScale, mipLevel, heightFraction, fullLightSample, 0.0, -1.0);
             }
             if(sampledCloudDensity > 0)
             {
@@ -1131,6 +1131,13 @@ static const float MapExtentKm = 2.0;
 // сдвиг отсчётов и субпиксельный сдвиг луча плавно меняют режим.
 static const float SunZoneShareLow = 0.1;
 static const float SunZoneShareHigh = 0.6;
+// SilverCeiling: предел света серебряной каймы на полупрозрачной доле
+// пикселя, в яркостях белой поверхности под тем же солнцем. 0 - предела нет.
+// Кайма - однократное рассеяние прямого солнца вперёд. Непрозрачная доля
+// пикселя идёт по Ламберту и каймы не несёт, а полупрозрачная доля держит
+// её целиком. Облако перед солнцем уходит за белый, и тонмаппинг срезает
+// его в сплошное пятно без цвета.
+static const float SilverCeiling = 4.0;
 // Субпиксельный сдвиг луча в покое: четыре позиции на четвертях пикселя.
 // При сдвиге кадра от SubPixelMotionStartPx до SubPixelMotionEndPx пикселей
 // сдвиг убывает до нуля.
@@ -1195,11 +1202,11 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         result.m_meanDepthKm = 0.0;
     }
     // Отладка r_cloudscapeVolumeMarchDebug 17 - карта плотности на высоте
-    // камеры: ширина кадра 1 км, камера в центре, ось X уровня идёт вправо,
-    // ось Y - вверх. Отладка 18 - вертикальный разрез вдоль горизонтальной
-    // проекции взгляда: по горизонтали 1 км, по вертикали - слой облаков
-    // от основания до вершины. Обе карты считают полную процедурную
-    // плотность без марша и света.
+    // камеры: ширина кадра MapExtentKm, камера в центре, ось X уровня идёт
+    // вправо, ось Y - вверх. Отладка 18 - вертикальный разрез вдоль
+    // горизонтальной проекции взгляда: по горизонтали MapExtentKm, по
+    // вертикали - слой облаков от основания до вершины. Обе карты считают
+    // полную процедурную плотность без марша и света.
     if (PassSrg::m_debugMode == 17u || PassSrg::m_debugMode == 18u)
     {
         uint2 mapDims;
@@ -1223,7 +1230,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
             mapPosKm = float3(mapCameraKm + mapForwardKm * mapKm.x, PassSrg::m_planetRadiusKm + mapHeightKm);
         }
         const float mapHeightFraction = PassSrg::GetHeightFraction(mapPosKm);
-        const float mapDensity = SampleCloudDensity(mapPosKm, PassSrg::m_uvwScale, 0.0, mapHeightFraction, true, 0.0);
+        const float mapDensity = SampleCloudDensity(mapPosKm, PassSrg::m_uvwScale, 0.0, mapHeightFraction, true, 0.0, -1.0);
         float3 mapColor = mapDensity.xxx;
         if (PassSrg::m_debugMode == 17u)
         {
@@ -1397,6 +1404,8 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     // Прямое солнце марша: как есть и как для непрозрачной доли пикселя.
     float3 directColor = float3(0.0, 0.0, 0.0);
     float3 directColorLambert = float3(0.0, 0.0, 0.0);
+    // Доля каймы в прямом солнце марша. Её ограничивает SilverCeiling.
+    float3 silverColor = float3(0.0, 0.0, 0.0);
     float totalTransmittance = 1.0;
 
     const float eCoef = max(PassSrg::m_aCoef + PassSrg::m_sCoef, 0.00000001);
@@ -1566,8 +1575,10 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         }
         else
         {
+            // След луча задан только в ближней полосе марша без истории.
+            const float detailFootprintM = BandLimitedMarch && !farBelt ? lodMetersPerPixel : -1.0;
             sampledCloudDensity = SampleCloudDensity(rayWorldPosKm, uvwScale, mipLevel, heightFraction, !isEmptySpace,
-                detailMipBoost);
+                detailMipBoost, detailFootprintM);
             if (PassSrg::m_volumeEnabled != 0u && distanceFromCameraKm >= VolumeNearBlendStartKm)
             {
                 const float blend = smoothstep(VolumeNearBlendStartKm, VolumeNearBlendEndKm, distanceFromCameraKm);
@@ -1645,6 +1656,7 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         const float lambertFactor = PassSrg::CalcLambertViewFactor(
             dot(upDirection, PassSrg::m_directionTowardsTheSun), dot(upDirection, rayDirection));
         directColor += totalTransmittance * directIntegScatt;
+        silverColor += totalTransmittance * (silverLuminance - silverLuminance * stepTransmittance) / eCoef;
         // Отладка r_cloudscapeVolumeMarchDebug 12: кайму с толстого облака
         // не снимают и предел не ставят.
         float3 opaqueLuminance = directLuminance;
@@ -1769,6 +1781,16 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     const float totalAlpha = 1.0 - totalTransmittance;
     // Непрозрачная доля пикселя следует закону Ламберта и не несёт каймы:
     // прямой свет марша переводят на неё в меру этой доли.
+    if (SilverCeiling > 0.0)
+    {
+        // Эталон - белая матовая поверхность, повёрнутая к солнцу, с трансмиссией
+        // атмосферы на высоте слоя в направлении взгляда. Избыток снимают
+        // только с полупрозрачной доли: непрозрачная доля уже заменена по
+        // Ламберту и избытка не несёт.
+        const float3 whiteRadiance = PassSrg::GetScaledSunColor() * sunTransmittance * (0.9 / 3.14159265);
+        const float3 excess = silverColor - SoftLimit(silverColor, SilverCeiling * whiteRadiance);
+        totalColor -= excess * totalTransmittance;
+    }
     totalColor += (directColorLambert - directColor) * totalAlpha;
 
     result.m_color = float4(totalColor, totalAlpha);

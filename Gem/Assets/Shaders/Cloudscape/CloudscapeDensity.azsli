@@ -330,8 +330,10 @@ float EvaluateCloudType(float heightFraction, float4 layer, float4 shape, CloudT
 //        серебряной каймы отсчёты марша идут по одним позициям, и стенка
 //        эрозии тоньше шага марша пропадает целиком - на облаке остаётся
 //        кольцо. Добавка сглаживает эрозию до масштаба шага.
+// @param detailFootprintM - след луча в метрах для детального шума или -1.0,
+//        когда след не задан. По следу мип детали считают для текстур от 64^3.
 float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, float heightFraction, bool sampleHighFreqNoise,
-    float detailMipBoost)
+    float detailMipBoost, float detailFootprintM)
 {
     if (PassSrg::m_stratusLayer.z + PassSrg::m_stratocumulusLayer.z + PassSrg::m_cumulusLayer.z + PassSrg::m_altocumulusLayer.z <= 0.0)
     {
@@ -470,7 +472,24 @@ float SampleCloudDensity(float3 worldPosKm, float uvwScale, float mipLevel, floa
         const float3 detailUvw = uvw * DetailFrequencyScale + (lowFreqNoises.gba - 0.5) * DetailDistortion;
         // Частота в 3 раза выше требует мип на log2(3) = 1.6 выше, иначе
         // вдали шум даёт зерно. Вблизи камеры мип 0 сохраняет деталь.
-        const float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel) + detailMipBoost;
+        float detailMipLevel = mipLevel + 1.6 * saturate(mipLevel) + detailMipBoost;
+        // Кривая выше годится для текстуры 32^3: октава 44 м занимает в ней
+        // 1,3 текселя и не разрешена, поэтому деталь вдали гасят заранее.
+        // У текстуры 128^3 тексель 8 м. На 4-7 км кривая даёт мип 0 при следе
+        // луча крупнее текселя. Для текстур от 64^3 мип считают от следа луча
+        // как log2(след / тексель детали). Тексель равен третьей доле тайла,
+        // делённой на размер текстуры. Прибавлять поправку к мипу формы
+        // нельзя: до 7 км мип формы зажат нулём, и поправка теряет до 1,6 мипа.
+        if (detailFootprintM >= 0.0)
+        {
+            uint3 detailDims;
+            PassSrg::m_highFreqNoiseTexture.GetDimensions(detailDims.x, detailDims.y, detailDims.z);
+            if (detailDims.x >= 64u)
+            {
+                const float detailTexelM = (1000.0 / uvwScale) / (DetailFrequencyScale * float(detailDims.x));
+                detailMipLevel = log2(max(detailFootprintM / detailTexelM, 1.0)) + detailMipBoost;
+            }
+        }
         const float3 highFreqNoise = PassSrg::m_highFreqNoiseTexture.SampleLevel(PassSrg::WrapLinearSampler, detailUvw, detailMipLevel).gba;
         // Мелкая октава - канал B (ячейки 50 м). Сумма FBM с весом канала G
         // (ячейки 100 м) осталась прежней.

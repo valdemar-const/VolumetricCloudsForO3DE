@@ -106,7 +106,7 @@ void BuildFlatTexel(int cascade, int2 cell, int texelX, int texelY, uint3 thread
             // Отсчёт берут полный, с эрозией: без неё малая плотность
             // покрывает края облаков на километры, и колонка толщиной в
             // слой становится непрозрачной.
-            const float density = SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0);
+            const float density = SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0, -1.0);
             depthKm += density * stepKm;
             if (density > 0.02)
             {
@@ -234,7 +234,7 @@ void MainCS(uint3 group_id: SV_GroupID, uint3 thread_id: SV_GroupThreadID)
                 }
                 if (PassSrg::m_debugMode == 0u)
                 {
-                    densitySum += SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0);
+                    densitySum += SampleCloudDensity(worldPosKm, PassSrg::m_uvwScale, 0.0, heightFraction, true, 0.0, -1.0);
                 }
             }
         }
