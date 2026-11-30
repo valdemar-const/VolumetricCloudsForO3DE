@@ -1107,6 +1107,22 @@ static const bool BlockJitter = true;
 static const bool NearRelativeStep = true;
 static const float NearStepFraction = 0.1;
 static const float NearStepMinKm = 0.002;
+// BandLimitedMarch: дисциплина выборки без истории. Луч трассы идёт через
+// центр блока 2x2 и не сдвигается по кадрам. Шаг в теле равен FootprintStepK
+// следов луча, мип шума - от большего из следа и 0,75 шага. Поле сглажено до
+// масштаба проб, интеграл не зависит от фазы проб, и история не нужна.
+// Работает вместе с HistoryFree в CloudscapeReprojectionCS.azsl. false -
+// прежний марш со сдвигом старта и историей.
+static const bool BandLimitedMarch = true;
+// Шаг в теле в следах луча.
+static const float FootprintStepK = 0.6;
+// Пределы шага в теле, км: у камеры и на дальней границе ближней полосы.
+static const float FootprintMinStepKm = 0.003;
+static const float FootprintMaxStepKm = 0.25;
+// Доли бюджета итераций марша на ближнюю и дальнюю полосы. Луч в сплошном
+// облаке укладывается в долю подгонкой шага.
+static const float FootprintNearBudgetShare = 0.4;
+static const float FootprintFarBudgetShare = 0.55;
 // Добавка к мипу детального шума эрозии в зоне солнца, в мипах.
 static const float DetailMipBoost = 1.5;
 // Ширина карты плотности (режим отладки 17) и разреза (режим 18), км.
@@ -1129,6 +1145,38 @@ static const float SubPixelMotionEndPx = 3.0;
 // With low transmittance we'd have opaque clouds.
 // With high transmittance we'd have transparent clouds and we'd see
 // only the existing pixel color of the Render Target RT.
+// Число шагов от startKm до endKm при шаге max(FootprintMinStepKm, k · угол · D).
+// До дистанции D* = FootprintMinStepKm / (k · угол) шаг постоянный, дальше
+// растёт пропорционально D, и число шагов равно логарифму отношения.
+float FootprintStepCount(float startKm, float endKm, float k, float angleRad)
+{
+    const float constStepEndKm = FootprintMinStepKm / max(k * angleRad, 1e-6);
+    if (endKm <= constStepEndKm)
+    {
+        return max(endKm - startKm, 0.0) / FootprintMinStepKm;
+    }
+    return max(constStepEndKm - startKm, 0.0) / FootprintMinStepKm
+        + log(endKm / constStepEndKm) / (k * angleRad);
+}
+
+// Множитель шага, при котором луч в сплошном облаке укладывается в бюджет
+// итераций. Без предела марш обрывается на границе бюджета, и облако за ней
+// пропадает.
+float FitFootprintBudget(float startKm, float endKm, float angleRad, float budget)
+{
+    float k = FootprintStepK;
+    for (int i = 0; i < 3; i++)
+    {
+        const float count = FootprintStepCount(startKm, endKm, k, angleRad);
+        if (count <= budget)
+        {
+            break;
+        }
+        k *= count / budget;
+    }
+    return k;
+}
+
 CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 {
     // To avoid ghosting issues related with reprojection we will ray march the pixel
@@ -1283,7 +1331,9 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
     const float stepGrowthDistanceKm = 10.0;
     // Луч вдоль слоя до края объёма идёт шагом в два вокселя: около 260
     // отсчётов на 10-160 км.
-    const int maxIterations = 512;
+    // Без истории шаг в теле мельче, и луч в сплошном облаке требует больше
+    // итераций: FitFootprintBudget поднимает шаг лишь при исчерпании лимита.
+    const int maxIterations = BandLimitedMarch ? 1024 : 512;
 
     // Длина шага к солнцу не зависит от шага взгляда: иначе облако вблизи
     // камеры получает короткий теневой луч и выглядит пересвеченным.
@@ -1374,6 +1424,35 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
 
     // Дальше полосы перехода облака даёт плоский слой.
     const float marchDistanceKm = min(rayMarchDistanceKm, FlatBlendEndKm() - distanceToInnerSphereKm);
+    // Угол луча трассы: угол пикселя окна вида, умноженный на блок 2x2.
+    // Угол пикселя равен 2 / (P[1][1] · высота): P[1][1] - котангенс половины
+    // поля зрения по вертикали. Бюджет считают для ближней полосы: дальше
+    // плотность читают из объёма шагами вокселей.
+    float traceAngleRad = 0.0;
+    float footprintK = FootprintStepK;
+    float footprintKFar = FootprintStepK;
+    if (BandLimitedMarch)
+    {
+        uint2 outDims;
+        PassSrg::m_cloudscapeOut[0].GetDimensions(outDims.x, outDims.y);
+        traceAngleRad = (2.0 / max(ViewSrg::m_projectionMatrix[1][1] * float(outDims.y), 1e-4))
+            * float(CloudBlockSize);
+        const float startKm = distanceToInnerSphereKm;
+        const float endKm = startKm + marchDistanceKm;
+        if (PassSrg::m_volumeEnabled != 0u)
+        {
+            // Ближняя полоса: процедурная плотность до начала дальней полосы.
+            footprintK = FitFootprintBudget(startKm, min(endKm, VolumeNearBlendEndKm),
+                traceAngleRad, FootprintNearBudgetShare * float(maxIterations));
+            footprintKFar = FitFootprintBudget(max(startKm, VolumeNearBlendEndKm), endKm,
+                traceAngleRad, FootprintFarBudgetShare * float(maxIterations));
+        }
+        else
+        {
+            footprintK = FitFootprintBudget(startKm, endKm,
+                traceAngleRad, FootprintNearBudgetShare * float(maxIterations));
+        }
+    }
     for (int iteration = 0; iteration < maxIterations && t < marchDistanceKm; iteration++)
     {
         const float distanceFromCameraKm = distanceToInnerSphereKm + t;
@@ -1411,6 +1490,21 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
                 : max(min(stepSizeKm, 0.025 + 0.008 * distanceFromCameraKm), voxelKm);
         }
 
+        // В теле шаг равен следу луча: на самую короткую волну поля приходится
+        // два шага. В ближней полосе это ячейки шума, в дальней - воксели
+        // объёма. Без этого шаг крупнее следа, и кромка дальней полосы
+        // рассыпается в точки. Проба входа дальней полосы идёт тем же шагом:
+        // выборка объёма дешёвая, а шаг в два вокселя ловит тонкий край
+        // палубы наугад, и у горизонта лежат точки. Проба входа ближней
+        // полосы ищет облако прежним крупным шагом: отсчёт шума дорогой.
+        if (BandLimitedMarch)
+        {
+            const float footprintKm = (farBelt ? footprintKFar : footprintK) * traceAngleRad * distanceFromCameraKm;
+            stepSizeKm = (isEmptySpace && !farBelt)
+                ? max(stepSizeKm, footprintKm)
+                : clamp(footprintKm, FootprintMinStepKm, FootprintMaxStepKm);
+        }
+
         // Пустой блок проходят одним шагом до его края: в ясном небе луч
         // у горизонта идёт сотни шагов, и цена растёт кратно. Занятость
         // читают один раз при входе в блок: выборка в каждом пустом шаге
@@ -1446,12 +1540,25 @@ CloudTraceSample GetCloudColor(const float2 pixUV, const float2 pixLoc)
         // Отсчёт берут внутри сегмента шага со сдвигом от шума.
         // Без сдвига позиции сэмплов совпадают у всех пикселей, и
         // вокруг камеры читаются оболочки шагов марша.
-        const float jitter = farBelt ? jitterFar : jitterNear;
+        // Без истории отсчёт берут в середине шага: положения проб одинаковы
+        // у всех лучей и не зависят от кадра. Полосы шагов не видны, потому
+        // что поле сглажено до масштаба шага.
+        const float jitter = BandLimitedMarch ? 0.5 : (farBelt ? jitterFar : jitterNear);
         const float sampleT = t + jitter * stepSizeKm;
 
         const float3 rayWorldPosKm = interInfo.m_rayMarchStartPosKm + rayDirection * sampleT;
         const float heightFraction = PassSrg::GetHeightFraction(rayWorldPosKm);
-        const float mipLevel = clamp(log2(max(distanceFromCameraKm * 1000.0 * 0.001 / baseTexelM, 1.0)), 0.0, maxMip);
+        // Мип шума без истории - от масштаба мелкого шага в теле. Проба входа
+        // читает то же поле: с мипом крупного шага размытая проба пропускает
+        // вход, а с мипом следа находит облако, которого не видят пробы тела.
+        float lodMetersPerPixel = distanceFromCameraKm;
+        if (BandLimitedMarch && !(PassSrg::m_volumeEnabled != 0u && distanceFromCameraKm >= VolumeNearBlendEndKm))
+        {
+            const float fineStepKm = clamp(footprintK * traceAngleRad * distanceFromCameraKm, FootprintMinStepKm,
+                FootprintMaxStepKm);
+            lodMetersPerPixel = 1000.0 * max(traceAngleRad * distanceFromCameraKm, 0.75 * fineStepKm);
+        }
+        const float mipLevel = clamp(log2(max(lodMetersPerPixel / baseTexelM, 1.0)), 0.0, maxMip);
         float sampledCloudDensity;
         if (farBelt)
         {
@@ -1709,6 +1816,12 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
     // луч идёт через центр: там любое смещение проба от пробы мерцает или
     // сыплет.
     float2 pixelUV = centerUV;
+    if (BandLimitedMarch)
+    {
+        // Луч через центр блока 2x2: проба одна на блок, её положение не
+        // зависит от кадра. Проход репроекции собирает пиксели подъёмом проб.
+        pixelUV = float2(blockLoc * uint2(CloudBlockSize, CloudBlockSize) + uint2(1u, 1u)) / float2(texDims);
+    }
     if (SubPixelRayJitter)
     {
         const float3 farPosWS = WorldPositionFromDepthBuffer(centerUV, 0.0).xyz;

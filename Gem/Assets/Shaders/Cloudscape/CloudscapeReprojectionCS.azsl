@@ -42,6 +42,16 @@ ShaderResourceGroup PassSrg : SRG_PerPass
 // кадр. Схему оставили для анализа.
 static const bool OwnSampleHistory = false;
 
+// HistoryFree: сборка пикселя без истории. Работает вместе с BandLimitedMarch
+// в CloudscapeCS.azsl: проба марша лежит в центре блока 2x2 и не меняется по
+// кадрам, поле сглажено до масштаба шага. Пиксель получают подъёмом проб
+// соседних блоков. false - прежняя схема с историей и переносом.
+static const bool HistoryFree = true;
+// Подъём проб: false - билинейная смесь, true - Catmull-Rom на 16 отсчётов.
+// Catmull-Rom резче на кромках и звенит при отношении яркости соседних проб
+// выше десяти.
+static const bool HistoryFreeCatmullRom = false;
+
 static const float HistoryNearDepthKm = 5.0;
 static const float HistoryFarDepthKm = 40.0;
 // Ширина границ истории в сигмах. Узкие границы режут мелкие яркие
@@ -216,6 +226,52 @@ float4 UpsampleTraceHdr(int2 t0, int2 traceDims, float2 tf)
     // Отношение яркости до 8 - билинейная смесь, от 32 - вес HdrWeight.
     const float hdrMix = smoothstep(8.0, 32.0, lumaMax / max(lumaMin, 1e-4));
     return lerp(linearColor, weightedColor / max(weightSum, 0.000001), hdrMix);
+}
+
+// Билинейная смесь четырёх проб в premultiplied-цвете. Вес HdrWeight здесь
+// не нужен: у яркой кромки на тёмном фоне он выбирает одну пробу и
+// рассыпает кромку на точки.
+float4 UpsampleTraceBilinear(int2 t0, int2 traceDims, float2 tf)
+{
+    const float4 bilinear = float4((1.0 - tf.x) * (1.0 - tf.y), tf.x * (1.0 - tf.y),
+        (1.0 - tf.x) * tf.y, tf.x * tf.y);
+    float4 color = LoadTraceColor(t0, traceDims) * bilinear.x;
+    color += LoadTraceColor(t0 + int2(1, 0), traceDims) * bilinear.y;
+    color += LoadTraceColor(t0 + int2(0, 1), traceDims) * bilinear.z;
+    color += LoadTraceColor(t0 + int2(1, 1), traceDims) * bilinear.w;
+    return color;
+}
+
+// Ядра Catmull-Rom по четырём отсчётам: веса для отсчётов -1, 0, 1, 2.
+float4 CatmullRomWeights(float t)
+{
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return float4(-0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2);
+}
+
+// Catmull-Rom по пробам 4x4 вокруг пикселя. Цвет и альфа неотрицательны:
+// отрицательные лепестки ядра на кромке отсекают.
+float4 UpsampleTraceCatmullRom(int2 t0, int2 traceDims, float2 tf)
+{
+    const float4 wx = CatmullRomWeights(tf.x);
+    const float4 wy = CatmullRomWeights(tf.y);
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+    [unroll]
+    for (int j = 0; j < 4; j++)
+    {
+        float4 row = float4(0.0, 0.0, 0.0, 0.0);
+        [unroll]
+        for (int i = 0; i < 4; i++)
+        {
+            row += LoadTraceColor(t0 + int2(i - 1, j - 1), traceDims) * wx[i];
+        }
+        color += row * wy[j];
+    }
+    return max(color, float4(0.0, 0.0, 0.0, 0.0));
 }
 
 // Смешение истории с новой пробой с весом HdrWeight: доля новой пробы
@@ -425,6 +481,20 @@ void MainCS(uint3 thread_id: SV_DispatchThreadID)
 
     const uint currentIndex = PassSrg::m_pixelIndex4x4 & 1;
     const uint previousIndex = 1 - currentIndex;
+
+    if (HistoryFree)
+    {
+        // Проба блока b лежит в экранной позиции 2b + 1. В текселях трассы
+        // это b + 0.5, поэтому позиция пикселя в них равна (p + 0.5) / 2 - 0.5.
+        const float2 tracePos = (float2(pixelLoc) + 0.5) / float(CloudBlockSize) - 0.5;
+        const int2 t0 = int2(floor(tracePos));
+        const float2 tf = tracePos - float2(t0);
+        const float4 resolved = HistoryFreeCatmullRom
+            ? UpsampleTraceCatmullRom(t0, traceDims, tf)
+            : UpsampleTraceBilinear(t0, traceDims, tf);
+        PassSrg::m_cloudscapeTexture[currentIndex][pixelLoc] = resolved;
+        return;
+    }
 
     const int2 tracedOffset = int2(GetTracedOffsetInBlock(PassSrg::m_pixelIndex4x4));
     const int2 blockLoc = min(pixelLoc >> CloudBlockShift, traceDims - 1);
