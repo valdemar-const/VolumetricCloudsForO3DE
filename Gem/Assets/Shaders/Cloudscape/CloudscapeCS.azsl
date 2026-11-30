@@ -592,6 +592,11 @@ float VolumeBlockExitDistance(int cascade, float3 worldPosKm, float3 rayDirectio
 // 3- From GPU Pro 7. Real-Time Voumetric Cloudscapes.
 //    a. Use cone sampling of increasing radius.
 //    b. Powder Sugar effect.
+// LightMipByCone: мип отсчёта марша к солнцу считают от радиуса конуса в
+// точке отсчёта. false - мип равен номеру шага. Шаги идут с удвоением, и у
+// горизонта мип по номеру шага обгоняет радиус узкого конуса на 4-6 мипов:
+// тень от облаков ложится на дымку кубами в 200-800 м.
+static const bool LightMipByCone = true;
 // silverLuminance - часть возвращённого света, которую дала серебряная
 // кайма. Кайма - однократное рассеяние в тонком месте, поэтому вызывающий
 // код снимает её с непрозрачной доли пикселя.
@@ -643,6 +648,9 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
     // volume.  
     int distanceMultipler = 1; //Makes sure we sample in increasing step length increments.
     float mipLevel = 0;
+    // Тексель шума формы: 128 текселей на тайл. Радиус конуса в точке
+    // отсчёта равен раскрытию конуса, умноженному на расстояние до отсчёта.
+    const float lightTexelM = (1000.0 / PassSrg::m_uvwScale) / 128.0;
     // Ширина конуса - около 6 градусов. При солнце у горизонта точки
     // такой конус задевает слой сверху, хотя луч к солнцу идёт под
     // подошвой: основание не получает свет снизу. У горизонта конус
@@ -654,6 +662,11 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
 
         const float3 randomDirection = normalize(directionTowardsTheSun + NOISE_KERNEL[stepIdx] * coneSpread);
         const float lightStepDistance = rayStepSizeKm * distanceMultipler;
+        if (LightMipByCone)
+        {
+            const float coneRadiusM = coneSpread * lightStepDistance * 1000.0;
+            mipLevel = log2(max(coneRadiusM / lightTexelM, 1.0));
+        }
         float3 posInConeKm = rayWorldPosKm + randomDirection * lightStepDistance;
         float heightFraction = PassSrg::GetHeightFraction(posInConeKm);
         if(heightFraction <= 1.00)
@@ -683,7 +696,10 @@ float3 GetMultiScatteredLuminance(float3 rayWorldPosKm, float stepSizeKm, float3
         }
 
         distanceMultipler *= 2; // Doubling at each step makes a huge difference.
-        mipLevel += 1.0;
+        if (!LightMipByCone)
+        {
+            mipLevel += 1.0;
+        }
     }
 
     // Трансмиссия атмосферы: солнце у горизонта тусклее и краснее.
